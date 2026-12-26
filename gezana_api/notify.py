@@ -2,6 +2,7 @@
 
 import logging
 import smtplib
+import ssl
 from collections.abc import Iterable
 from email.message import EmailMessage
 from typing import Any
@@ -34,7 +35,7 @@ class Mailer:
         try:
             with smtplib.SMTP(cfg.smtp_host or "", cfg.smtp_port, timeout=20) as smtp:
                 if cfg.smtp_user:
-                    smtp.starttls()
+                    smtp.starttls(context=ssl.create_default_context())
                     smtp.login(cfg.smtp_user, cfg.smtp_password or "")
                 for address in to:
                     msg = EmailMessage()

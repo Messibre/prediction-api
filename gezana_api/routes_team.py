@@ -169,7 +169,7 @@ def publish(body: RangeBody, request: Request, user: Lead):
         ids = ",".join(str(i) for i in sorted(set(staff_ids)))
         to = [r["email"] for r in user.db.select("staff", "staff_id,email", [("staff_id", f"in.({ids})"), ("email", "not.is.null")], order="staff_id")]
         sent, failed = mailer.send(to, "Your shifts are ready", f"{text}\n\nSee them here: {request.app.state.cfg.site_url}/my-shifts")
-    message = "Published. Emails are not set up." if not mailer.enabled else f"Published. {sent} emails sent." + (f" {failed} emails failed." if failed else "")
+    message = "Published. Emails are not set up." if not mailer.enabled else f"Published. Emails sent: {sent}." + (f" Emails that failed: {failed}." if failed else "")
     return {"published": len(staff_ids), "message": message, "email": {"enabled": mailer.enabled, "sent": sent, "failed": failed}}
 
 
