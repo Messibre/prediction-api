@@ -22,7 +22,7 @@ from .settings_store import load_resort
 log = logging.getLogger("gezana")
 
 
-def create_app(cfg: Config | None = None) -> FastAPI:
+def create_app(cfg: Config | None = None, per_address: int = 300) -> FastAPI:
     cfg = cfg or load_config()
     http = httpx.Client(timeout=httpx.Timeout(20, connect=5), limits=httpx.Limits(max_connections=50, keepalive_expiry=15), transport=httpx.HTTPTransport(retries=1))
     service = Db(http, cfg.supabase_url, cfg.service_key, cfg.service_key)
@@ -73,7 +73,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     install_error_handlers(app)
     app.add_middleware(CORSMiddleware, allow_origins=list(cfg.allowed_origins), allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"], allow_credentials=False)
-    app.add_middleware(Guard, dev=cfg.is_dev)
+    app.add_middleware(Guard, who=state.tokens.known, address_header=cfg.address_header, per_address=per_address, dev=cfg.is_dev)
 
     @app.get("/health")
     def health():

@@ -2,6 +2,7 @@
 
 import csv
 import io
+import re
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
@@ -33,7 +34,7 @@ def safe_cell(value: Any) -> str:
     out = text(value)
     if isinstance(value, (int, float)):
         return out
-    return "'" + out if out.lstrip(" ").startswith(("=", "+", "-", "@", "\t", "\r", "\n")) else out
+    return "'" + out if re.match(r"[\s\u200b-\u200f\u2060\ufeff]*[=+\-@\uff1d\uff0b\uff0d\uff20]|[\t\r\n]", out) else out
 
 
 def to_csv(columns: list[tuple[str, str]], rows: list[dict[str, Any]]) -> bytes:
@@ -50,7 +51,7 @@ def to_pdf(title: str, subtitle: str, columns: list[tuple[str, str]], rows: list
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), leftMargin=36, rightMargin=36, topMargin=36, bottomMargin=36, title=title)
     cells = [[Paragraph(escape(label), body) for _, label in columns]] + [[Paragraph(escape(text(r.get(k))), body) for k, _ in columns] for r in rows]
-    table = Table(cells, colWidths=[doc.width / len(columns)] * len(columns), repeatRows=1)
+    table = Table(cells, colWidths=[doc.width / len(columns)] * len(columns), repeatRows=1, splitInRow=1)
     table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e6eef2")), ("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#c9cfd4")), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
     parts = [Paragraph(escape(title), head), Paragraph(escape(subtitle), body), Spacer(1, 10), table]
     if not rows:

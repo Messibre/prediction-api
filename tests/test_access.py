@@ -1,5 +1,6 @@
 """Who may do what: every endpoint, with no login, a bad login and each wrong role."""
 
+import threading
 import time
 import uuid
 
@@ -151,6 +152,63 @@ def test_manager_cannot_change_roles_or_settings_or_log(tokens, raw):
         assert rest(m, "POST", f"rpc/{fn}", json=args).status_code in (401, 403, 404)
 
 
+def test_private_rows_stay_private_in_the_database(tokens, manager, raw):
+    ids = {r["email"].split("@")[0]: r["user_id"] for r in raw.select("app_users", "email,user_id", order="email")}
+    shift = raw.insert("staff_schedule", {"staff_id": 1, "date": day(40), "shift_start": "08:00", "shift_end": "16:00", "status": "draft", "source": "manual"})[0]
+    note = raw.insert("notifications", {"user_id": ids["manager"], "type": "x", "title": "private", "message": "m"})[0]
+    talk = raw.insert("chat_history", {"user_id": ids["manager"], "session_id": "s", "role": "user", "content": "private"})[0]
+    try:
+        for who in ("staff", "staff2", "owner"):
+            assert rest(tokens[who], "GET", f"notifications?id=eq.{note['id']}").json() == []
+            assert rest(tokens[who], "GET", f"chat_history?id=eq.{talk['id']}").json() == []
+            assert all(r["user_id"] == ids[who] for r in rest(tokens[who], "GET", "notification_preferences").json())
+            rest(tokens[who], "DELETE", f"notifications?id=eq.{note['id']}")
+        assert rest(tokens["staff"], "GET", f"staff_schedule?id=eq.{shift['id']}").json() == []  # their own draft
+        raw.update("staff_schedule", {"status": "published"}, [("id", f"eq.{shift['id']}")])
+        assert len(rest(tokens["staff"], "GET", f"staff_schedule?id=eq.{shift['id']}").json()) == 1
+        assert rest(tokens["staff2"], "GET", f"staff_schedule?id=eq.{shift['id']}").json() == []
+        assert len(rest(tokens["manager"], "GET", f"notifications?id=eq.{note['id']}").json()) == 1
+        raw.update("app_users", {"is_active": False}, [("user_id", f"eq.{ids['manager']}")])
+        for table in ("notifications", "chat_history", "notification_preferences"):
+            assert rest(tokens["manager"], "GET", table).json() == []
+    finally:
+        raw.update("app_users", {"is_active": True}, [("user_id", f"eq.{ids['manager']}")])
+        for table, row in (("staff_schedule", shift), ("notifications", note), ("chat_history", talk)):
+            raw.delete(table, [("id", f"eq.{row['id']}")])
+
+
+def test_rooms_for_a_future_day_are_refused_by_the_database(tokens):
+    assert rest(tokens["manager"], "POST", "daily_occupancy", json={"date": day(5), "rooms_sold": 1}).status_code == 400
+
+
+def test_two_owners_cannot_lock_everybody_out(tokens, raw):
+    ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    main = raw.first("app_users", "user_id", [("email", "eq.owner@example.test")])["user_id"]
+    raw.insert("app_users", [{"user_id": u, "email": f"{u}@example.test", "full_name": "x", "role": "owner"} for u in ids])
+    raw.update("app_users", {"is_active": False}, [("user_id", f"eq.{main}")])
+    try:
+        for _ in range(12):
+            def off(u):
+                rest(forged(sub=u), "PATCH", f"app_users?user_id=eq.{ids[1 - ids.index(u)]}", json={"is_active": False})
+
+            jobs = [threading.Thread(target=off, args=(u,)) for u in ids]
+            [j.start() for j in jobs]
+            [j.join() for j in jobs]
+            assert raw.count("app_users", [("role", "eq.owner"), ("is_active", "eq.true")]) >= 1
+            raw.update("app_users", {"is_active": True}, [("user_id", f"in.({','.join(ids)})")])
+    finally:
+        raw.update("app_users", {"is_active": True}, [("user_id", f"eq.{main}")])
+        raw.delete("app_users", [("user_id", f"in.({','.join(ids)})")])
+
+
+def test_email_with_an_old_login_is_not_taken_over(owner):
+    email = f"old-{uuid.uuid4().hex[:8]}@example.test"
+    key = ENV["SUPABASE_SERVICE_ROLE_KEY"]
+    httpx.post(f"{seed.URL}/auth/v1/admin/users", json={"email": email, "password": "old-password-1", "email_confirm": True}, headers={"apikey": key, "Authorization": f"Bearer {key}"}).raise_for_status()
+    res = owner("POST", "/users/invite", json={"email": email, "full_name": "Old", "role": "manager"})
+    assert res.status_code == 409 and "old login" in res.json()["error"]["message"]
+
+
 def test_staff_cannot_use_lead_functions(tokens):
     for fn, args in (("publish_schedule", {"p_start": day(0), "p_end": day(5)}), ("replace_draft_schedule", {"p_start": day(0), "p_end": day(5), "p_shifts": [], "p_unfilled": 0}),
                      ("set_forecast_override", {"p_date": day(1), "p_rooms": 1, "p_original": 1, "p_reason": "x"})):  # fmt: skip
@@ -221,6 +279,19 @@ def test_headers_limits_and_errors(client, owner, app):
 
     b = Buckets(3)
     assert [b.take("a") for _ in range(5)] == [True, True, True, False, False] and b.take("b")
+
+
+def test_strangers_cannot_use_up_the_limit_of_real_people(app, tokens):
+    from fastapi.testclient import TestClient
+
+    from gezana_api.limits import Guard
+
+    guard = Guard(app, who=app.state.tokens.known, address_header="cf-connecting-ip", per_address=5, per_user=50)
+    c = TestClient(guard)  # everybody comes from one address, as behind a web server
+    junk = [c.get("/me", headers={"Authorization": f"Bearer junk{i}", "X-Forwarded-For": f"1.1.1.{i}"}).status_code for i in range(9)]
+    assert junk == [401] * 5 + [429] * 4
+    assert c.get("/me", headers={"Authorization": f"Bearer {tokens['manager']}"}).status_code == 200
+    assert c.get("/me", headers={"CF-Connecting-IP": "9.9.9.9"}).status_code == 401
 
 
 def test_first_owner_script_refuses_a_second_owner():

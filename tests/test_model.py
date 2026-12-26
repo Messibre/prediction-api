@@ -1,8 +1,5 @@
-import json
 import time
 from pathlib import Path
-
-import httpx
 
 from gezana_api.config import load_config
 from gezana_api.holidays import holiday_on, holidays_between
@@ -49,6 +46,33 @@ def test_load_refuse_and_roll_back(client, owner, manager, raw):
         assert raw.first("audit_log", "admin_email,action", [("order", "id.desc"), ("action", "eq.model.activated")])["admin_email"] == "owner@example.test"
     finally:
         owner("POST", "/model/activate", json={"version": "demo-1"})
+        raw.delete("model_versions", [("version", "like.test-*")])
+
+
+def test_download_problem_does_not_refuse_the_model(client, raw):
+    row = seed.add_model("test-lost", days=40)
+    path = Path(row["hf_repo"].removeprefix("local:")) / row["hf_revision"] / row["file_path"]
+    away = path.with_suffix(".away")
+    try:
+        path.rename(away)
+        assert reload(client, "test-lost").status_code == 503
+        assert raw.first("model_versions", "status", [("version", "eq.test-lost")]) == {"status": "candidate"}
+        away.rename(path)
+        assert reload(client, "test-lost").status_code == 200
+    finally:
+        client.app.state.models.activate("demo-1", "test")
+        raw.delete("model_versions", [("version", "eq.test-lost")])
+
+
+def test_going_back_twice_goes_back_two_steps(client, owner, raw):
+    try:
+        for i, name in enumerate(("test-a", "test-b", "test-c")):
+            seed.add_model(name, days=40 + i)
+            assert reload(client, name).status_code == 200
+        seen = [owner("POST", "/model/rollback").status_code and owner("GET", "/forecast?days=1").json()["model"]["version"] for _ in range(2)]
+        assert seen == ["test-b", "test-a"]
+    finally:
+        client.app.state.models.activate("demo-1", "test")
         raw.delete("model_versions", [("version", "like.test-*")])
 
 
@@ -100,4 +124,3 @@ def test_holidays():
 def test_seed_password_is_not_a_default_anywhere():
     for f in [*Path("gezana_api").glob("*.py"), *Path("scripts").glob("*")]:
         assert seed.PASSWORD not in f.read_text(errors="ignore")
-    assert httpx and json

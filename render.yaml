@@ -7,7 +7,7 @@ services:
     # Off on purpose: this release needs the steps in docs/RELEASE.md in the right order.
     autoDeploy: false
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --no-server-header
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --no-server-header --no-proxy-headers
     healthCheckPath: /health
     envVars:
       - { key: PYTHON_VERSION, value: 3.11.11 }
@@ -24,3 +24,12 @@ services:
       - { key: HUGGINGFACE_TOKEN, sync: false }
       - { key: GEMINI_API_KEY, sync: false }
       - { key: GEMINI_MODEL_CHAIN, value: gemini-2.5-flash }
+      # The address of the visitor, set by Render's own proxy (Cloudflare). Used only to slow down strangers.
+      - { key: CLIENT_ADDRESS_HEADER, value: cf-connecting-ip }
+      - { key: CHAT_DAILY_USER_LIMIT, value: "50" }
+      - { key: CHAT_DAILY_TOTAL_LIMIT, value: "300" }
+      - { key: SMTP_HOST, sync: false }
+      - { key: SMTP_PORT, value: "587" }
+      - { key: SMTP_USER, sync: false }
+      - { key: SMTP_PASSWORD, sync: false }
+      - { key: SMTP_FROM, sync: false }

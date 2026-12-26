@@ -1,8 +1,8 @@
 """Request size, request rate and security headers."""
 
-import hashlib
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -39,8 +39,12 @@ class Buckets:
 
 
 class Guard:
-    def __init__(self, app: ASGIApp, per_user: int = 300, per_address: int = 1200, dev: bool = False):
-        self.app, self.dev = app, dev
+    """Logged-in people are counted by account. Everyone else is counted by address, so junk requests cannot use up
+    the limit of a real person, also when many people come through one web server."""
+
+    def __init__(self, app: ASGIApp, who: Callable[[str], str | None], address_header: str | None = None, per_user: int = 300, per_address: int = 300, dev: bool = False):
+        self.app, self.dev, self._who = app, dev, who
+        self._header = address_header.lower().encode() if address_header else None
         self.users, self.addresses = Buckets(per_user), Buckets(per_address)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -66,9 +70,8 @@ class Guard:
             await problem_response(code, text, status=status)(scope, receive, send_safe)
 
         if scope["path"] != "/health":
-            login = headers.get(b"authorization")
-            key = hashlib.sha256(login).hexdigest() if login else self._address(scope)
-            if not self.addresses.take(self._address(scope)) or not self.users.take(key):
+            person = self._who(headers.get(b"authorization", b"").decode("latin-1"))
+            if not (self.users.take(person) if person else self.addresses.take(self._address(scope))):
                 await refuse("too_many_requests", "Too many requests. Please wait a minute.")
                 return
         try:
@@ -104,6 +107,9 @@ class Guard:
             return
         await self.app(scope, receive, send_safe)
 
-    @staticmethod
-    def _address(scope: Scope) -> str:
+    def _address(self, scope: Scope) -> str:
+        """The header is set by the hosting proxy. It is used only when the settings name it, because a visitor can write any other header."""
+        given = dict(scope["headers"]).get(self._header) if self._header else None
+        if given:
+            return given.decode("latin-1")[:64]
         return scope["client"][0] if scope.get("client") else "unknown"

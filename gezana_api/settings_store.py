@@ -47,7 +47,6 @@ SPECS: dict[str, Spec] = {
     "peak_demand_threshold": Spec("High demand from (%)", "A day is high demand from this share of rooms. 1 to 100.", _whole(1, 100), 85),
     "low_demand_threshold": Spec("Low demand below (%)", "A day is low demand below this share of rooms. 0 to 99.", _whole(0, 99), 30),
     "weekend_days": Spec("Weekend days", "Days that use the weekend price.", _weekdays, ["Friday", "Saturday"]),
-    "forecast_horizon_days": Spec("Days to forecast", "How many days the forecast page shows first. 7 to 365.", _whole(7, 365), 90),
 }
 
 
@@ -58,7 +57,6 @@ class Resort:
     peak: int
     low: int
     weekend_days: list[str]
-    horizon: int
 
     def occupancy(self, rooms: float | None) -> float | None:
         if rooms is None or not self.total_rooms:
@@ -87,7 +85,7 @@ def list_settings(db: Db) -> list[dict[str, Any]]:
                 pass
         confirmed = bool(usable and row and row["confirmed_at"])
         out.append(
-            {"key": key, "value": value, "confirmed": confirmed, "label": spec.label, "help": spec.help,
+            {"key": key, "value": value, "default": spec.default, "confirmed": confirmed, "label": spec.label, "help": spec.help,
              "updated_by": row["updated_by"] if row and confirmed else None, "updated_at": row["updated_at"] if row and confirmed else None}  # fmt: skip
         )
     return out
@@ -97,7 +95,7 @@ def load_resort(db: Db) -> Resort:
     values = {s["key"]: s for s in list_settings(db)}
     # The old code replaced saved settings with defaults, so unconfirmed values are not trusted.
     v = {k: s["value"] if s["confirmed"] else SPECS[k].default for k, s in values.items()}
-    return Resort(v["total_rooms"], v["default_currency"], v["peak_demand_threshold"], v["low_demand_threshold"], v["weekend_days"], v["forecast_horizon_days"])
+    return Resort(v["total_rooms"], v["default_currency"], v["peak_demand_threshold"], v["low_demand_threshold"], v["weekend_days"])
 
 
 def save_settings(db: Db, changes: dict[str, Any], stamp: str) -> None:
@@ -115,7 +113,7 @@ def save_settings(db: Db, changes: dict[str, Any], stamp: str) -> None:
         raise Problem("invalid", "Please check the marked fields.", fields)
     if not rows:
         raise Problem("invalid", "There is nothing to save.")
-    current = {s["key"]: s["value"] for s in list_settings(db)} | {r["setting_key"]: r["setting_value"] for r in rows}
+    current = {s["key"]: s["value"] if s["confirmed"] else SPECS[s["key"]].default for s in list_settings(db)} | {r["setting_key"]: r["setting_value"] for r in rows}
     if current["low_demand_threshold"] >= current["peak_demand_threshold"]:
         raise Problem("invalid", "Please check the marked fields.", {"low_demand_threshold": "This must be lower than the high demand value."})
     db.upsert("resort_settings", rows, "setting_key")

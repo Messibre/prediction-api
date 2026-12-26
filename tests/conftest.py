@@ -26,7 +26,7 @@ ENV = seed.env()
 
 @pytest.fixture(scope="session")
 def app():
-    return create_app(load_config(ENV))
+    return create_app(load_config(ENV), per_address=5000)  # all tests come from one address
 
 
 @pytest.fixture(scope="session")

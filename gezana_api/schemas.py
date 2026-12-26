@@ -1,3 +1,4 @@
+import re
 from datetime import date as Day
 from typing import Annotated, Literal
 
@@ -9,15 +10,14 @@ Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 
 def _email(v: str) -> str:
     v = v.strip().lower()
-    name, _, host = v.partition("@")
-    if not name or "." not in host or " " in v or len(v) > 200 or "@" in host:
+    if len(v) > 200 or not re.fullmatch(r"[^\s@<>,;:\"'\x00-\x1f]+@[^\s@<>,;:\"'\x00-\x1f.]+(\.[^\s@<>,;:\"'\x00-\x1f.]+)+", v):
         raise ValueError("Enter a full email address.")
     return v
 
 
 Email = Annotated[str, AfterValidator(_email)]
 Clock = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
-Department = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,39}$")]
+Department = Annotated[str, StringConstraints(pattern=r"^[\p{L}\p{N}][\p{L}\p{M}\p{N}_]{0,39}$", to_lower=True)]  # any alphabet
 Money = Annotated[float, Field(ge=0, le=10_000_000, allow_inf_nan=False)]
 Multiplier = Annotated[float, Field(ge=0.1, le=10, allow_inf_nan=False)]
 

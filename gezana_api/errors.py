@@ -47,6 +47,10 @@ def install_error_handlers(app: FastAPI) -> None:
             return problem_response("not_found", "This address does not exist.", status=exc.status_code)
         return problem_response("server_error", "The request could not be done.", status=exc.status_code)
 
+    @app.exception_handler(OverflowError)
+    async def on_far_date(_: Request, exc: OverflowError):
+        return problem_response("invalid", "Please check the dates.")
+
     @app.exception_handler(Exception)
     async def on_crash(request: Request, exc: Exception):
         log.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)

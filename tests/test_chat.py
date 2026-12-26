@@ -4,10 +4,10 @@ import time
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from gezana_api.chat import clean_comment
+from gezana_api.chat import clean_text
 from gezana_api.errors import Problem
 
-from .conftest import ENV
+from .conftest import ENV, day
 
 ORIGIN = {"Origin": ENV["SITE_URL"]}
 
@@ -81,12 +81,18 @@ def test_history_is_private_and_newest(client, manager, owner, ai, app):
     assert stolen["messages"] == []
 
 
-def test_private_data_is_not_sent(client, manager, ai):
+def test_private_data_is_not_sent(client, manager, ai, raw):
+    raw.insert("feedback", {"date": day(0), "rating": 1, "comment": "Hana Example at the desk was rude to Abebe Kebede", "sentiment": "negative", "source": "admin"})
+    raw.insert("events", {"date": day(8), "event_name": "Wedding of Abebe Kebede 0911223344", "event_type": "wedding"})
     talk(client, manager, ["Which staff work this week and what do guests complain about? revenue price offers"])
     sent = str(ai.calls[0][1])
     assert "guest_comments" in sent and "people_on_shift" in sent and "actual_rooms" in sent
     for secret in ("@example", "Guest One", "Hana", "hourly", "full_name", "created_by"):
         assert secret not in sent
+    talk(client, manager, ["Any wedding?"])
+    assert "wedding" in str(ai.calls[1][1]) and "Abebe" not in str(ai.calls) and "0911" not in str(ai.calls)
+    raw.delete("feedback", [("comment", "like.Hana*")])
+    raw.delete("events", [("event_name", "like.Wedding of*")])
 
 
 def test_only_needed_data(client, manager, ai):
@@ -95,8 +101,8 @@ def test_only_needed_data(client, manager, ai):
 
 
 def test_comment_cleaning():
-    text = clean_comment("I am Abebe Kebede, call +251 911 234567 or a@b.com https://x.y", "Abebe Kebede")
-    assert "Abebe" not in text and "911" not in text and "a@b" not in text and "x.y" not in text
+    text = clean_text("I am abebe, call +251 911 234567 or a@b.com https://x.y. Hana was rude, ሙሉ too. Sara Tesfaye saw it.", ["Abebe Kebede", "Hana Example", "ሙሉ"])
+    assert not any(n in text for n in ("abebe", "Hana", "ሙሉ", "Sara", "Tesfaye")) and "911" not in text and "a@b" not in text and "x.y" not in text
 
 
 def test_failure_and_limits(client, manager, ai, app, monkeypatch):

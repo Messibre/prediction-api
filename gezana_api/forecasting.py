@@ -70,7 +70,7 @@ def staffing_days(db: Db, days: list[dict[str, Any]], rules: list[dict[str, Any]
             needed = o["approved_count"] if o else recommended
             cost += needed * SHIFT_HOURS * rates.get(dept, 0)
             parts.append({"department": dept, "recommended": recommended, "approved": o["approved_count"] if o else None, "needed": needed, "reason": o["reason"] if o else None})
-        out.append({"date": d["date"], "rooms": d["rooms"], "departments": parts, "cost": round(cost, 2) if len(rates) == len(rules) else None})
+        out.append({"date": d["date"], "rooms": d["rooms"], "source": d["source"], "departments": parts, "cost": round(cost, 2) if len(rates) == len(rules) else None})
     return out
 
 

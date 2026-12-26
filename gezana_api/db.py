@@ -45,7 +45,7 @@ class Db:
             raise Problem("not_logged_in", "Please log in again.")
         if code == "23505":
             raise Problem("conflict", "This already exists.")
-        if code in ("23514", "23503", "23502", "22P02", "22003", "22007", "22008"):
+        if code in ("23514", "23503", "23502", "22P02", "22003", "22007", "22008", "22P05", "22021"):
             raise Problem("invalid", "Some values are not allowed.")
         if res.status_code >= 500:
             raise Problem("service_down", "The database is not answering. Nothing was saved. Please try again.")

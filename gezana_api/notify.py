@@ -38,13 +38,13 @@ class Mailer:
                     smtp.starttls(context=ssl.create_default_context())
                     smtp.login(cfg.smtp_user, cfg.smtp_password or "")
                 for address in to:
-                    msg = EmailMessage()
-                    msg["From"], msg["To"], msg["Subject"] = cfg.smtp_from, address, subject
-                    msg.set_content(body)
                     try:
+                        msg = EmailMessage()
+                        msg["From"], msg["To"], msg["Subject"] = cfg.smtp_from, address, subject
+                        msg.set_content(body)
                         smtp.send_message(msg)
                         sent += 1
-                    except smtplib.SMTPException:
+                    except (smtplib.SMTPException, ValueError):
                         log.warning("One email was refused by the mail server")
         except (OSError, smtplib.SMTPException) as exc:
             log.error("Mail server problem: %s", type(exc).__name__)

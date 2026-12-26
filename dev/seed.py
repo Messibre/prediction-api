@@ -11,6 +11,7 @@ import random
 import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 import jwt
@@ -20,6 +21,10 @@ URL = f"http://localhost:{os.getenv('API_PORT', '54321')}"
 SECRET = "local-only-jwt-secret-with-at-least-32-characters"
 PASSWORD = "local-only-password"
 MODELS = Path(os.getenv("LOCAL_MODELS", "/tmp/gezana-models"))
+
+
+def today_here() -> date:
+    return datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()
 
 
 def key(role: str) -> str:
@@ -63,7 +68,7 @@ def add_model(version: str, shift: float = 0, days: int = 200) -> dict:
     from prophet import Prophet
     from prophet.serialize import model_to_json
 
-    today = date.today()
+    today = today_here()
     history = pd.DataFrame({"ds": pd.date_range(today - timedelta(days=days), periods=days), "y": [rooms_on(today - timedelta(days=days - i)) + shift for i in range(days)]})
     model = Prophet(yearly_seasonality=False, weekly_seasonality=True, daily_seasonality=False, interval_width=0.8)
     model.fit(history)
@@ -81,7 +86,7 @@ def add_model(version: str, shift: float = 0, days: int = 200) -> dict:
 
 
 def main() -> None:
-    today = date.today()
+    today = today_here()
     d = lambda n: str(today + timedelta(days=n))  # noqa: E731
     people = [("Hana Example", "front_desk"), ("Dawit Example", "front_desk"), ("Sara Example", "front_desk"), ("ሰላም ምሳሌ", "front_desk"), ("Yonas Example", "front_desk"), ("Meron Example", "front_desk")]
     people += [(f"{n} Example", "housekeeping") for n in ("Abel", "Bethel", "Chaltu", "Eden", "Fikru", "Genet", "Helen", "Israel")]

@@ -1,5 +1,6 @@
 """Who is calling, and what may they do. Every route must use `allow(...)`."""
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -29,8 +30,28 @@ class TokenChecker:
     def __init__(self, cfg: Config):
         self._secret = cfg.jwt_secret
         self._jwks = jwt.PyJWKClient(cfg.jwks_url, cache_keys=True, timeout=10) if cfg.jwks_url else None
+        self._seen: dict[str, str] = {}
+
+    def known(self, authorization: str) -> str | None:
+        """The person behind a header, without asking the network. For counting requests only, never for access."""
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            return None
+        try:
+            if jwt.get_unverified_header(token).get("alg") == "HS256" and self._secret:
+                return self.user_id(token)
+            return self._seen.get(hashlib.sha256(token.encode()).hexdigest())
+        except (Problem, jwt.PyJWTError):
+            return None
 
     def user_id(self, token: str) -> str:
+        user = self._check(token)
+        self._seen[hashlib.sha256(token.encode()).hexdigest()] = user
+        if len(self._seen) > 5000:
+            self._seen.pop(next(iter(self._seen)), None)
+        return user
+
+    def _check(self, token: str) -> str:
         try:
             alg = jwt.get_unverified_header(token).get("alg")
             # The key type decides which algorithms are allowed, so a token cannot choose a weaker check.

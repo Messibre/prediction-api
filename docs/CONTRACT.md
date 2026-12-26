@@ -31,14 +31,14 @@ O = owner, M = manager, S = staff.
 | `GET /forecast?days=30` (1-365) | O M | Forecast and prices |
 | `POST /override` · `DELETE /override/{date}` | O M | Forecast and prices |
 | `GET /pricing?days=30` | O M | Forecast and prices |
-| `POST /pricing/approve` | O M | Forecast and prices |
+| `POST /pricing/approve` · `DELETE /pricing/approve/{date}/{room_type}` | O M | Forecast and prices |
 | `GET /pricing/rules` · `PUT /pricing/rules` · `DELETE /pricing/rules/{room_type}` | O M | Forecast and prices |
 | `GET /occupancy?start_date&end_date` · `PUT /occupancy` | O M | Revenue (enter actual rooms) |
 | `GET /revenue?start_date&end_date` | O M | Revenue |
 | `GET /events?start_date&end_date` · `POST /events` · `PUT /events/{id}` · `DELETE /events/{id}` | O M | Forecast and prices |
 | `GET /holidays?start_date&end_date` | O M | Forecast and prices, Schedule |
 | `GET /staff?include_inactive=false` · `POST /staff` · `PUT /staff/{id}` · `DELETE /staff/{id}` | O M | Staff |
-| `GET /staffing?start_date&end_date` · `POST /staffing/override` | O M | Schedule |
+| `GET /staffing?start_date&end_date` · `POST /staffing/override` · `DELETE /staffing/override/{date}/{department}` | O M | Schedule |
 | `GET /schedule?start_date&end_date` | O M | Schedule |
 | `POST /schedule/generate` · `POST /schedule/publish` | O M | Schedule |
 | `POST /schedule/shifts` · `PUT /schedule/shifts/{id}` · `DELETE /schedule/shifts/{id}` | O M | Schedule |
@@ -94,7 +94,7 @@ type ModelInfo = { version, trained_at, data_from, data_to, row_count, status:'c
 { today, currency, missing: Missing, room_types: string[],
   rows: { date, weekday, occupancy_pct, demand, room_type, suggested_price: number|null, reasons: string[],
           steps: { label: string, multiplier: number }[], base_rate: number,
-          approved: { price, note, by, at }|null }[] }
+          approved: { price, suggested_price: number|null (when it was approved), note, by, at }|null }[] }
 // POST /pricing/approve  -> { ok: true }.  The API stores its own suggested price; it does not trust one from the browser.
 { date, room_type, approved_price: number (>0), note?: string (<=500) }
 // GET /pricing/rules -> { rules: Rule[] }   PUT body is one Rule -> { ok: true }
@@ -104,7 +104,7 @@ type Rule = { room_type, base_rate, low_demand_multiplier, medium_demand_multipl
 // PUT /occupancy -> { ok: true }   today or earlier only
 { date, rooms_sold: number (0..total_rooms), average_rate?: number|null }
 
-// GET /revenue    (never mixes actual and forecast)
+// GET /revenue    (never mixes actual and forecast; each day also has set_by_manager: boolean)
 { start_date, end_date, today, currency, total_rooms, missing: Missing,
   actual:   { days: number, revenue: number|null, rooms_sold: number|null, average_rate: number|null, occupancy_pct: number|null, revpar: number|null, days_without_rate: number },
   forecast: { days: number, revenue: number|null, rooms: number|null, average_rate: number|null, occupancy_pct: number|null, days_without_price: number }, // days after the last actual, from today on
@@ -121,7 +121,7 @@ type Event = { id, date, event_name, event_type: string|null, expected_impact: '
 type Staff = { staff_id: number, name, email: string|null, department, role: string|null, hourly_rate: number|null, is_active: boolean, availability: Availability|null, has_account: boolean }
 type Availability = { days_off?: ('mon'|'tue'|'wed'|'thu'|'fri'|'sat'|'sun')[], shifts?: ('morning'|'evening'|'night')[], max_hours_week?: number (1..48) }
 
-// GET /staffing -> { missing: Missing, days: { date, rooms, departments: { department, recommended, approved: number|null, needed, reason: string|null }[], cost: number|null }[] }
+// GET /staffing -> { missing: Missing, days: { date, rooms, source:'forecast'|'manager', departments: { department, recommended, approved: number|null, needed, reason: string|null }[], cost: number|null }[] }
 // POST /staffing/override -> { ok: true }
 { date, department, approved_count: number (0..500), reason: string (1-500) }
 
@@ -130,7 +130,8 @@ type Availability = { days_off?: ('mon'|'tue'|'wed'|'thu'|'fri'|'sat'|'sun')[], 
   shifts: Shift[], staff: { staff_id, name, department, role, availability }[],
   coverage: { date, department, needed: number|null, assigned: number }[],
   draft_count: number, published_count: number, email: { enabled: boolean, message: string } }
-type Shift = { id: number, staff_id: number, staff_name: string, department, date, shift_start:'HH:MM', shift_end:'HH:MM', status:'draft'|'published', source:'legacy'|'generated'|'manual' }
+type Shift = { id: number, staff_id: number, staff_name: string, staff_active: boolean, department, date, shift_start:'HH:MM', shift_end:'HH:MM', status:'draft'|'published', source:'legacy'|'generated'|'manual', warnings: string[] (in GET /schedule: broken rules) }
+// DELETE /staff/{id} -> { ok, future_shifts: number }. Shifts of a switched-off person stay, but do not count as staffed.
 // POST /schedule/generate { start_date, end_date } (max 14 days, not in the past)
 //  -> { created: number, kept: number, unfilled: { date, department, missing: number, reason: string }[] }   Saves drafts.
 //  Keeps published shifts and shifts added or changed by hand. Replaces old generated drafts.
@@ -139,7 +140,7 @@ type Shift = { id: number, staff_id: number, staff_name: string, department, dat
 // POST /schedule/shifts { staff_id, date, shift_start, shift_end, department? } -> { shift: Shift, warnings: string[] }
 // PUT  /schedule/shifts/{id} any of the same fields -> { shift, warnings }     409 conflict when that person already has a shift that day
 //  Changing a published shift is visible to the staff member at once.
-// GET /my/shifts -> { linked: boolean, shifts: { id, date, shift_start, shift_end, department, published_at }[] }
+// GET /my/shifts -> { linked: boolean, shifts: { id, date, shift_start, shift_end, department, published_at, changed_at: string|null }[] }
 
 // GET /promotions -> { promotions: Promotion[] }
 type Promotion = { id: number, title, description: string|null, start_date, end_date, discount_percent (0-100], room_types: string[], is_active: boolean }
@@ -155,8 +156,8 @@ type NType = 'schedule_published'|'peak_demand_alert'|'feedback_negative'|'overr
 //  action: '<table>.insert|update|delete', 'schedule.generated', 'schedule.published', 'model.activated', 'backup.downloaded', 'export.downloaded', 'user.reset_link', ...
 //  details.changed = { field: { from, to } } for updates, details.values for inserts and deletes.
 
-// GET /settings -> { settings: { key: SKey, value: any, confirmed: boolean, label, help, updated_by, updated_at }[] }
-type SKey = 'total_rooms'(1-5000) | 'default_currency'('ETB'|'USD'|'EUR') | 'peak_demand_threshold'(1-100) | 'low_demand_threshold'(0-99) | 'weekend_days'(string[] of 'Monday'..) | 'forecast_horizon_days'(7-365)
+// GET /settings -> { settings: { key: SKey, value: any, default: any (used until confirmed), confirmed: boolean, label, help, updated_by, updated_at }[] }
+type SKey = 'total_rooms'(1-5000) | 'default_currency'('ETB'|'USD'|'EUR') | 'peak_demand_threshold'(1-100) | 'low_demand_threshold'(0-99) | 'weekend_days'(string[] of 'Monday'..)
 //  total_rooms with confirmed=false is NOT used anywhere: value is the old number to check. PUT { settings: { key: value } } saves and confirms -> { ok: true }
 // GET /settings/staffing-rules -> { rules: { department, guest_ratio (rooms per person), min_staff, max_staff: number|null, hourly_rate: number|null, rate_confirmed: boolean, required_role: string|null, is_active }[] }
 //  PUT { rules: [...] } saves all of them and confirms the rates that are sent.

@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from math import ceil
 from typing import Any
@@ -57,6 +57,24 @@ def hours(day: date, start: str, end: str) -> float:
     return (b - a).total_seconds() / 3600
 
 
+def department_name(key: str | None) -> str:
+    return "Food and drinks" if key == "f_and_b" else (key or "").replace("_", " ").capitalize()
+
+
+def _max_hours(value: Any) -> float:
+    """Old rows can hold text here."""
+    try:
+        return min(MAX_WEEK_HOURS, float(value)) if value else MAX_WEEK_HOURS
+    except (TypeError, ValueError):
+        return MAX_WEEK_HOURS
+
+
+def shift_name(start: str) -> str:
+    """The usual shift that a shift with its own times stands in for: the one with the nearest start."""
+    hour = int(start[:2])
+    return min(SHIFTS, key=lambda n: min(abs(hour - int(SHIFTS[n][0][:2])), 24 - abs(hour - int(SHIFTS[n][0][:2]))))
+
+
 @dataclass
 class Person:
     staff_id: int
@@ -72,7 +90,7 @@ class Person:
         av = row.get("availability") if isinstance(row.get("availability"), dict) else {}
         assert av is not None
         return cls(row["staff_id"], row["department"], row.get("role"), {str(d).lower()[:3] for d in av.get("days_off") or []},
-                   set(av["shifts"]) if av.get("shifts") else None, min(MAX_WEEK_HOURS, float(av.get("max_hours_week") or MAX_WEEK_HOURS)))  # fmt: skip
+                   set(av["shifts"]) if av.get("shifts") else None, _max_hours(av.get("max_hours_week")))  # fmt: skip
 
     def problems(self, day: date, start: str, end: str) -> list[str]:
         """Reasons why this person should not take this shift. Empty = fine."""
@@ -99,6 +117,11 @@ class Person:
                 break
         return out
 
+    def without(self, day: date, start: str, end: str) -> "Person":
+        booked = list(self.booked)
+        booked.remove(_span(day, start, end))
+        return replace(self, booked=booked)
+
     def book(self, day: date, start: str, end: str) -> None:
         self.booked.append(_span(day, start, end))
 
@@ -107,7 +130,7 @@ def plan_shifts(need: dict[tuple[date, str], int], staff: Iterable[Person], requ
                 roles_present: set[tuple[date, str]] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:  # fmt: skip
     """Fills shifts fairly: the person with the fewest hours goes first. Never breaks a rule to fill a gap.
 
-    `filled` counts shifts already kept for a day and department. Returns (shifts, unfilled).
+    `filled` counts shifts already kept for a day, department and shift name. Returns (shifts, unfilled).
     """
     by_dept: dict[str, list[Person]] = defaultdict(list)
     for p in staff:
@@ -116,12 +139,15 @@ def plan_shifts(need: dict[tuple[date, str], int], staff: Iterable[Person], requ
     shifts, gaps = [], []
     for (day, dept), needed in sorted(need.items()):
         order = SHIFT_ORDER.get(dept, ["morning"])
-        already = filled[(day, dept)]
+        wanted = [order[i % len(order)] for i in range(needed)]
+        for name in SHIFTS:
+            for _ in range(min(filled[(day, dept, name)], wanted.count(name))):
+                wanted.remove(name)
         role = required_role.get(dept)
         role_open = bool(role) and (day, dept) not in roles_present
         missing: Counter = Counter()
-        for i in range(already, needed):
-            start, end = SHIFTS[order[i % len(order)]]
+        for name in wanted:
+            start, end = SHIFTS[name]
             people = by_dept.get(dept, [])
             pool = [p for p in people if (p.role or "").lower() == (role or "").lower()] if role_open else people
             free = [p for p in pool if not p.problems(day, start, end)]

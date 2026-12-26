@@ -11,7 +11,7 @@ from .dates import DateRange, check_range, days_between, today
 from .db import Db, between
 from .errors import Problem
 from .forecasting import NO_RULES, forecast_days, missing_setup, staffing_days, staffing_rules
-from .planning import Person, plan_shifts
+from .planning import Person, department_name, plan_shifts, shift_name
 from .schemas import RangeBody, ShiftBody, ShiftPatch, StaffBody, StaffingOverrideBody, StaffPatch
 from .settings_store import MISSING_ROOMS, load_resort
 
@@ -52,7 +52,8 @@ def change_staff(staff_id: int, body: StaffPatch, user: Lead):
 def deactivate_staff(staff_id: int, user: Lead):
     if not user.db.update("staff", {"is_active": False}, [("staff_id", f"eq.{staff_id}")]):
         raise Problem("not_found", "This person does not exist.")
-    return {"ok": True}
+    # Their shifts stay, because somebody has to decide who takes them.
+    return {"ok": True, "future_shifts": user.db.count("staff_schedule", [("staff_id", f"eq.{staff_id}"), ("date", f"gte.{today()}")])}
 
 
 # Need ----------------------------------------------------------------------------------------------
@@ -79,27 +80,47 @@ def staffing_override(body: StaffingOverrideBody, request: Request, user: Lead):
         raise Problem("invalid", "Please check the marked fields.", {"department": "There is no forecast need for this department and day."})
     user.db.rpc("set_staff_override", {"p_date": body.date.isoformat(), "p_department": body.department, "p_recommended": part["recommended"], "p_approved": body.approved_count, "p_reason": body.reason})
     notifier = request.app.state.notifier
-    notifier.send(notifier.leads(), "override_confirmation", "Staffing changed", f"{user.full_name or user.email} set {body.department.replace('_', ' ')} on {body.date} to {body.approved_count} people.", "/schedule")
+    notifier.send(notifier.leads(), "override_confirmation", "Staffing changed", f"{user.full_name or user.email} set {department_name(body.department)} on {body.date} to {body.approved_count} people.", "/schedule")
+    return {"ok": True}
+
+
+@router.delete("/staffing/override/{day}/{department}")
+def remove_staffing_override(day: date, department: str, user: Lead):
+    if not user.db.rpc("clear_staff_override", {"p_date": day.isoformat(), "p_department": department}):
+        raise Problem("not_found", "There is no team size set by a manager for this day.")
     return {"ok": True}
 
 
 # Schedule ------------------------------------------------------------------------------------------
 
 
-def _shift(row: dict[str, Any], names: dict[int, str]) -> dict[str, Any]:
-    return {**{k: row[k] for k in SHIFT.split(",")}, "shift_start": row["shift_start"][:5], "shift_end": row["shift_end"][:5], "staff_name": names.get(row["staff_id"], "Unknown")}
+def _shift(row: dict[str, Any], names: dict[int, str], active: bool = True) -> dict[str, Any]:
+    return {**{k: row[k] for k in SHIFT.split(",")}, "staff_active": active, "shift_start": row["shift_start"][:5], "shift_end": row["shift_end"][:5], "staff_name": names.get(row["staff_id"], "Unknown")}
 
 
 def load_shifts(db: Db, start: date, end: date) -> tuple[list[dict[str, Any]], dict[int, str]]:
-    names = {s["staff_id"]: s["name"] for s in db.select("staff", "staff_id,name", order="staff_id")}
-    return [_shift(r, names) for r in db.select("staff_schedule", SHIFT, between("date", start, end), order="date,shift_start,id")], names
+    staff = db.select("staff", "staff_id,name,is_active", order="staff_id")
+    names, active = {s["staff_id"]: s["name"] for s in staff}, {s["staff_id"] for s in staff if s["is_active"]}
+    return [_shift(r, names, r["staff_id"] in active) for r in db.select("staff_schedule", SHIFT, between("date", start, end), order="date,shift_start,id")], names
 
 
 def coverage(need: list[dict[str, Any]], shifts: list[dict[str, Any]], start: date, end: date) -> list[dict[str, Any]]:
     wanted = {(d["date"], p["department"]): p["needed"] for d in need for p in d["departments"]}
-    assigned = Counter((s["date"], s["department"]) for s in shifts)
+    assigned = Counter((s["date"], s["department"]) for s in shifts if s["staff_active"])
     depts = sorted({k[1] for k in wanted} | {k[1] for k in assigned if k[1]})
     return [{"date": d.isoformat(), "department": dep, "needed": wanted.get((d.isoformat(), dep)), "assigned": assigned[(d.isoformat(), dep)]} for d in days_between(start, end) for dep in depts]
+
+
+def _warnings(db: Db, start: date, end: date) -> dict[int, list[str]]:
+    """Broken rules for each shift that is already in the schedule."""
+    people, rows = _people(db, start, end)
+    out = {}
+    for r in rows:
+        day, person = date.fromisoformat(r["date"]), people.get(r["staff_id"])
+        if start <= day <= end:
+            times = r["shift_start"][:5], r["shift_end"][:5]
+            out[r["id"]] = person.without(day, *times).problems(day, *times) if person else ["This person is switched off. Choose somebody else."]
+    return out
 
 
 @router.get("/schedule")
@@ -107,6 +128,8 @@ def schedule(request: Request, span: DateRange, user: Lead):
     start, end = check_range(*span, longest=62)
     need, _, missing = _need(request, user.db, start, end)
     shifts, _ = load_shifts(user.db, start, end)
+    warnings = _warnings(user.db, start, end)
+    shifts = [{**s, "warnings": warnings.get(s["id"], [])} for s in shifts]
     mailer = request.app.state.mailer
     return {
         "start_date": start.isoformat(), "end_date": end.isoformat(), "missing": missing, "shifts": shifts,
@@ -142,7 +165,7 @@ def generate(body: RangeBody, request: Request, user: Lead):
     replaced = {r["id"] for r in user.db.select("staff_schedule", "id", [*between("date", start, end), ("status", "eq.draft"), ("source", "in.(generated,legacy)")], order="id")}
     people, rows = _people(user.db, start, end, skip=replaced)
     kept = [r for r in rows if start.isoformat() <= r["date"] <= end.isoformat()]
-    filled = Counter((date.fromisoformat(r["date"]), r["department"]) for r in kept)
+    filled = Counter((date.fromisoformat(r["date"]), r["department"], shift_name(r["shift_start"])) for r in kept if r["staff_id"] in people)
     roles = {(date.fromisoformat(r["date"]), r["department"]) for r in kept if r["staff_id"] in people
              and any(x["department"] == r["department"] and x["required_role"] and x["required_role"].lower() == (people[r["staff_id"]].role or "").lower() for x in rules)}  # fmt: skip
     need = {(date.fromisoformat(d["date"]), p["department"]): p["needed"] for d in need_days for p in d["departments"]}
@@ -200,9 +223,9 @@ def add_shift(body: ShiftBody, user: Lead):
     return _save_shift(user.db, body.model_dump(mode="json"), None)
 
 
-def _tell(request: Request, staff_ids: set[int], day: str) -> None:
+def _tell(request: Request, staff_ids: set[int], *days: str) -> None:
     notifier = request.app.state.notifier
-    notifier.send(notifier.for_staff(staff_ids), "schedule_published", "A shift changed", f"Your shifts around {day} changed. Please check them.", "/my-shifts")
+    notifier.send(notifier.for_staff(staff_ids), "schedule_published", "A shift changed", f"Your shifts on {' and '.join(days)} changed. Please check them.", "/my-shifts")
 
 
 @router.put("/schedule/shifts/{shift_id}")
@@ -216,7 +239,7 @@ def change_shift(shift_id: int, body: ShiftPatch, request: Request, user: Lead):
         new["department"] = None  # use the new person's department
     result = _save_shift(user.db, new | patch, shift_id)
     if old["status"] == "published":
-        _tell(request, {old["staff_id"], result["shift"]["staff_id"]}, result["shift"]["date"])
+        _tell(request, {old["staff_id"], result["shift"]["staff_id"]}, *sorted({old["date"], result["shift"]["date"]}))
     return result
 
 
@@ -234,6 +257,6 @@ def delete_shift(shift_id: int, request: Request, user: Lead):
 def my_shifts(span: DateRange, user: Annotated[User, Depends(EVERYONE)]):
     if user.staff_id is None:
         return {"linked": False, "shifts": []}
-    rows = user.db.select("staff_schedule", "id,date,shift_start,shift_end,department,published_at",
+    rows = user.db.select("staff_schedule", "id,date,shift_start,shift_end,department,published_at,updated_at",
                           [*between("date", *span), ("staff_id", f"eq.{user.staff_id}"), ("status", "eq.published")], order="date,shift_start,id")  # fmt: skip
-    return {"linked": True, "shifts": [{**r, "shift_start": r["shift_start"][:5], "shift_end": r["shift_end"][:5]} for r in rows]}
+    return {"linked": True, "shifts": [{**{k: v for k, v in r.items() if k != "updated_at"}, "changed_at": r["updated_at"] if (r["updated_at"] or "") > (r["published_at"] or "") else None, "shift_start": r["shift_start"][:5], "shift_end": r["shift_end"][:5]} for r in rows]}

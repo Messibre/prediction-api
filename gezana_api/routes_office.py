@@ -3,6 +3,7 @@
 import hmac
 from datetime import date, timedelta
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, Header, Query, Request
@@ -16,6 +17,7 @@ from .exports import to_csv, to_pdf
 from .forecasting import forecast_days
 from .model_store import INFO
 from .notify import TYPES
+from .planning import department_name
 from .routes_plan import audit_entries
 from .routes_team import load_shifts
 from .schemas import FeedbackBody, InviteBody, PreferencesBody, PromotionBody, SettingsBody, StaffingRulesBody, UserPatch, VersionBody
@@ -175,7 +177,7 @@ def export(kind: Literal["forecast", "occupancy", "schedule", "feedback", "promo
         cols = [("date", "Date"), ("rooms_sold", "Rooms sold"), ("adr", "Average rate")]
     elif kind == "schedule":
         rows, title = load_shifts(db, start, end)[0], "Staff schedule"
-        rows = [{**r, "status": r["status"].capitalize(), "department": (r["department"] or "").replace("_", " ")} for r in rows]
+        rows = [{**r, "status": r["status"].capitalize(), "department": department_name(r["department"])} for r in rows]
         cols = [("date", "Date"), ("shift_start", "Start"), ("shift_end", "End"), ("staff_name", "Name"), ("department", "Department"), ("status", "Status")]
     elif kind == "feedback":
         rows, title = db.select("feedback", FEEDBACK, between("date", start, end), order="date,id"), "Guest feedback"
@@ -265,7 +267,12 @@ def invite(body: InviteBody, request: Request, user: Owner):
     if user.db.first("app_users", "user_id", [("email", f"eq.{body.email}")]):
         raise Problem("conflict", "There is already an account with this email.")
     _check_staff_link(user.db, body.staff_id)
-    made = _auth_api(request, "POST", "generate_link", {"type": "invite", "email": body.email})
+    try:
+        made = _auth_api(request, "POST", "generate_link", {"type": "invite", "email": body.email})
+    except Problem as exc:
+        if exc.code == "conflict":  # giving a role to a login that somebody else may control would be unsafe
+            raise Problem("conflict", "This email has an old login that is not part of this app. Delete it in Supabase under Authentication, Users. Then invite the person again.") from exc
+        raise
     try:
         user.db.insert("app_users", {"user_id": made["id"], "email": body.email, "full_name": body.full_name, "role": body.role, "staff_id": body.staff_id})
     except Problem:
@@ -275,12 +282,12 @@ def invite(body: InviteBody, request: Request, user: Owner):
 
 
 @router.put("/users/{user_id}")
-def change_user(user_id: str, body: UserPatch, user: Owner):
+def change_user(user_id: UUID, body: UserPatch, user: Owner):
     changes = body.model_dump(exclude_unset=True)
     changes = {k: v for k, v in changes.items() if v is not None or k == "staff_id"}
     if not changes:
         raise Problem("invalid", "There is nothing to save.")
-    _check_staff_link(user.db, changes.get("staff_id"), user_id)
+    _check_staff_link(user.db, changes.get("staff_id"), str(user_id))
     try:
         rows = user.db.update("app_users", changes, [("user_id", f"eq.{user_id}")])
     except Problem as exc:
@@ -293,12 +300,13 @@ def change_user(user_id: str, body: UserPatch, user: Owner):
 
 
 @router.post("/users/{user_id}/reset-link")
-def reset_link(user_id: str, request: Request, user: Owner):
+def reset_link(user_id: UUID, request: Request, user: Owner):
     row = user.db.first("app_users", "email,is_active", [("user_id", f"eq.{user_id}")])
     if not row or not row["is_active"]:
         raise Problem("not_found", "This account does not exist or is not active.")
     log_event(request, user, "user.reset_link", {"name": row["email"]})
-    made = _auth_api(request, "POST", "generate_link", {"type": "recovery", "email": row["email"]})
+    email = _auth_api(request, "GET", f"users/{user_id}")["email"]  # the login email can be newer than ours
+    made = _auth_api(request, "POST", "generate_link", {"type": "recovery", "email": email})
     return {"reset_link": f"{request.app.state.cfg.site_url}/reset-password?token={made['hashed_token']}"}
 
 
@@ -307,7 +315,7 @@ def reset_link(user_id: str, request: Request, user: Owner):
 BACKUP = {
     "daily_occupancy": "date", "events": "id", "staff": "staff_id", "staff_schedule": "id", "staffing_rules": "department", "staff_overrides": "id",
     "promotions": "id", "feedback": "id", "pricing_rules": "room_type", "pricing_approvals": "id", "forecast_overrides": "id", "resort_settings": "setting_key",
-    "app_users": "email", "forecast_history": "made_on,target_date", "model_versions": "version", "audit_log": "id",
+    "app_users": "email", "staffing_ratios": "id", "actual_vs_predicted": "id", "ethiopian_holidays": "id", "forecast_history": "made_on,target_date", "model_versions": "version", "audit_log": "id",
 }  # fmt: skip
 
 
@@ -316,7 +324,7 @@ def backup(request: Request, user: Owner):
     log_event(request, user, "backup.downloaded", {})
     # A table that fails stops the backup. A backup that is quietly incomplete is worse than none.
     tables = {t: user.db.select(t, "*", order=key) for t, key in BACKUP.items()}
-    return JSONResponse({"made_at": now().isoformat(), "note": "Private chat messages and notifications are not included.", "tables": tables},
+    return JSONResponse({"made_at": now().isoformat(), "note": "Not included: chat messages, notifications, notification choices and passwords.", "tables": tables},
                         headers={"Content-Disposition": f'attachment; filename="gezana-backup-{today()}.json"'})  # fmt: skip
 
 

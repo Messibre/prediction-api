@@ -1,10 +1,10 @@
 """Each flow that was broken, from the request to the row in the database."""
 
 import csv
+import dataclasses
 import io
 import threading
-import time
-from datetime import date, timedelta
+from datetime import date
 
 import pytest
 
@@ -79,6 +79,7 @@ def test_override_is_final_even_on_an_event_day_and_has_no_duplicates(manager, r
 
 def test_price_approval_is_saved_and_logged(manager, owner, raw):
     target = day(5)
+    raw.delete("pricing_approvals", [("date", f"eq.{target}")])
     row = next(r for r in manager("GET", "/pricing?days=10").json()["rows"] if r["date"] == target and r["room_type"] == "Standard")
     expected = row["base_rate"]
     for step in row["steps"]:
@@ -92,6 +93,16 @@ def test_price_approval_is_saved_and_logged(manager, owner, raw):
     assert owner("GET", "/audit-log?action=pricing_approvals&limit=1").json()["entries"][0]["actor"] == "manager@example.test"
     assert manager("POST", "/pricing/approve", json={"date": target, "room_type": "Castle", "approved_price": 1}).status_code == 422
     assert manager("POST", "/pricing/approve", json={"date": target, "room_type": "Standard", "approved_price": -1}).status_code == 422
+
+
+def test_approved_price_can_be_withdrawn(manager):
+    target = day(14)
+    manager("POST", "/pricing/approve", json={"date": target, "room_type": "Standard", "approved_price": 1234})
+    seen = next(r for r in manager("GET", "/pricing?days=20").json()["rows"] if r["date"] == target and r["room_type"] == "Standard")
+    assert seen["approved"]["suggested_price"] == seen["suggested_price"]
+    assert manager("DELETE", f"/pricing/approve/{target}/Standard").status_code == 200
+    assert next(r for r in manager("GET", "/pricing?days=20").json()["rows"] if r["date"] == target and r["room_type"] == "Standard")["approved"] is None
+    assert manager("DELETE", f"/pricing/approve/{target}/Standard").status_code == 404
 
 
 def test_event_and_weekend_change_the_price(manager):
@@ -363,11 +374,96 @@ def test_system_page_hides_errors(owner):
 
 
 def test_database_down_is_said_plainly(owner, app, monkeypatch):
-    good = app.state.cfg.supabase_url
-    import dataclasses
-
-    monkeypatch.setattr(app.state, "cfg", dataclasses.replace(app.state.cfg, supabase_url=good.replace("55321", "1")))
+    monkeypatch.setattr(app.state, "cfg", dataclasses.replace(app.state.cfg, supabase_url="http://localhost:1"))
     res = owner("PUT", "/occupancy", json={"date": day(-1), "rooms_sold": 5})
     assert res.status_code == 503 and res.json()["error"]["code"] == "service_down" and "localhost" not in res.text
-    time.sleep(0)
-    assert timedelta
+
+
+# Found by the independent review ------------------------------------------------------------------------
+
+
+def test_generate_fills_the_shifts_that_are_really_empty(manager, empty_schedule):
+    span = {"start_date": day(2), "end_date": day(2)}
+    manager("POST", "/schedule/shifts", json={"staff_id": 5, "date": day(2), "shift_start": "22:00", "shift_end": "06:00", "department": "front_desk"})
+    manager("POST", "/schedule/generate", json=span)
+    body = manager("GET", f"/schedule?start_date={day(2)}&end_date={day(2)}").json()
+    need = next(c["needed"] for c in body["coverage"] if c["department"] == "front_desk")
+    starts = sorted(s["shift_start"] for s in body["shifts"] if s["department"] == "front_desk")
+    assert starts.count("22:00") == max(1, need // 3) and "08:00" in starts
+
+
+def test_switched_off_person_does_not_count(manager, raw, empty_schedule):
+    sid = manager("POST", "/staff", json={"name": "Leaving", "department": "maintenance"}).json()["staff_id"]
+    manager("POST", "/schedule/shifts", json={"staff_id": sid, "date": day(2), "shift_start": "08:00", "shift_end": "16:00"})
+    assert manager("DELETE", f"/staff/{sid}").json() == {"ok": True, "future_shifts": 1}
+    body = manager("GET", f"/schedule?start_date={day(2)}&end_date={day(2)}").json()
+    assert next(c["assigned"] for c in body["coverage"] if c["department"] == "maintenance") == 0
+    assert body["shifts"][0]["staff_active"] is False and "switched off" in body["shifts"][0]["warnings"][0]
+    raw.delete("staff_schedule", [("staff_id", f"eq.{sid}")])
+    raw.delete("staff", [("staff_id", f"eq.{sid}")])
+
+
+def test_team_size_can_go_back_to_the_forecast(manager):
+    def part():
+        d = manager("GET", f"/staffing?start_date={day(6)}&end_date={day(6)}").json()["days"][0]
+        return next(p for p in d["departments"] if p["department"] == "housekeeping")
+
+    before = part()
+    manager("POST", "/staffing/override", json={"date": day(6), "department": "housekeeping", "approved_count": 1, "reason": "x"})
+    assert part()["needed"] == 1
+    assert manager("DELETE", f"/staffing/override/{day(6)}/housekeeping").status_code == 200
+    assert part() == before
+    assert manager("DELETE", f"/staffing/override/{day(6)}/housekeeping").status_code == 404
+
+
+def test_changed_shift_is_marked_and_names_both_days(manager, staff, empty_schedule):
+    s = manager("POST", "/schedule/shifts", json={"staff_id": 1, "date": day(3), "shift_start": "08:00", "shift_end": "16:00"}).json()["shift"]
+    manager("POST", "/schedule/publish", json={"start_date": day(3), "end_date": day(3)})
+    q = f"/my/shifts?start_date={day(0)}&end_date={day(9)}"
+    assert staff("GET", q).json()["shifts"][0]["changed_at"] is None
+    manager("PUT", f"/schedule/shifts/{s['id']}", json={"date": day(4)})
+    assert staff("GET", q).json()["shifts"][0]["changed_at"]
+    message = staff("GET", "/notifications").json()["notifications"][0]["message"]
+    assert day(3) in message and day(4) in message
+
+
+def test_long_text_in_pdf_and_strange_csv_cells(manager, raw):
+    row = raw.insert("feedback", {"date": day(-6), "rating": 3, "comment": "very long text " * 260, "sentiment": "neutral", "source": "survey"})[0]
+    assert manager("GET", f"/exports/feedback?start_date={day(-6)}&end_date={day(-6)}&format=pdf").status_code == 200
+    raw.delete("feedback", [("id", f"eq.{row['id']}")])
+    from gezana_api.exports import safe_cell
+
+    for bad in ("\uff1d1", "\u00a0=1", "\u200b=1", " +1", "\t1"):
+        assert safe_cell(bad).startswith("'")
+    assert safe_cell("ሰላም - good") == "ሰላም - good" and safe_cell(-5) == "-5"
+
+
+def test_deleted_room_type_does_not_change_revenue(manager, raw):
+    q = f"/revenue?start_date={day(12)}&end_date={day(12)}"
+    manager("POST", "/pricing/approve", json={"date": day(12), "room_type": "Standard", "approved_price": 3000})
+    raw.insert("pricing_approvals", {"date": day(12), "room_type": "Tent", "approved_price": 100000})
+    assert manager("GET", q).json()["forecast"]["average_rate"] == 3000
+    raw.delete("pricing_approvals", [("date", f"eq.{day(12)}")])
+
+
+def test_limits_are_compared_with_the_values_in_use(owner, raw):
+    raw.upsert("resort_settings", {"setting_key": "peak_demand_threshold", "setting_value": 95, "confirmed_at": None}, "setting_key")
+    try:
+        assert owner("PUT", "/settings", json={"settings": {"low_demand_threshold": 90}}).status_code == 422
+    finally:
+        raw.delete("resort_settings", [("setting_key", "eq.peak_demand_threshold")])
+
+
+def test_strange_values_are_refused_and_not_a_crash(manager, owner):
+    assert manager("GET", "/audit-log?end_date=9999-12-31").status_code == 422
+    assert manager("POST", "/schedule/shifts", json={"staff_id": 1, "date": "0001-01-01", "shift_start": "08:00", "shift_end": "16:00"}).status_code == 422
+    assert manager("POST", "/events", json={"date": day(9), "event_name": "a\x00b"}).status_code == 422
+    assert owner("PUT", "/users/abc", json={"role": "staff"}).status_code == 422
+    for bad in ("x@b.co\nBcc:y", "a b@c.de", "a@b", "a@@b.co", "a@b..co", "a,b@c.de"):
+        assert manager("POST", "/staff", json={"name": "X", "department": "front_desk", "email": bad}).status_code == 422
+
+
+def test_old_availability_with_text_does_not_stop_the_plan():
+    from gezana_api.planning import Person
+
+    assert Person.from_row({"staff_id": 1, "department": "x", "availability": {"max_hours_week": "full"}}).max_hours == 48

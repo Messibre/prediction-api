@@ -102,7 +102,16 @@ class ModelStore:
 
     def _build(self, row: dict[str, Any]) -> Loaded:
         try:
-            model = read_model(self._fetch(self._cfg, row), row["sha256"])
+            raw = self._fetch(self._cfg, row)
+        except BadModel:
+            raise
+        except Exception as exc:  # a network problem says nothing about the model, so it is not refused
+            log.warning("Model %s could not be downloaded: %s", row["version"], type(exc).__name__)
+            raise Problem("service_down", "The model file could not be downloaded. The last good model stays in use. Please try again later.") from exc
+        try:
+            model = read_model(raw, row["sha256"])
+            if getattr(model, "uncertainty_samples", 0) > 5000:
+                raise BadModel("it needs too much computing time")
             first = today()
             points = predict(model, first, SPAN)
             if max(p.rooms for p in points.values()) <= 0:
@@ -111,7 +120,7 @@ class ModelStore:
             raise
         except Exception as exc:
             log.exception("Model %s could not be loaded", row["version"])
-            raise BadModel("the file could not be downloaded or used") from exc
+            raise BadModel("the file could not be used") from exc
         return Loaded(row["version"], model, {k: row[k] for k in INFO.split(",")}, points, first)
 
     def current(self) -> Loaded | None:
@@ -141,25 +150,28 @@ class ModelStore:
         return loaded
 
     def activate(self, version: str, actor: str) -> dict[str, Any]:
+        row = self._db.first("model_versions", FULL, [("version", f"eq.{version}")])
+        if not row:
+            raise Problem("not_found", "This model version does not exist.")
+        if row["status"] == "rejected":
+            raise Problem("invalid", "This model was refused before. It cannot be used.")
+        try:
+            built = self._build(row)  # outside the lock, so other people keep reading the current forecast
+        except BadModel as exc:
+            if row["status"] == "candidate":
+                self._db.update("model_versions", {"status": "rejected", "note": str(exc)}, [("version", f"eq.{version}")])
+            raise Problem("invalid", f"The model was refused: {exc}. The last good model stays in use.") from exc
         with self._lock:
-            row = self._db.first("model_versions", FULL, [("version", f"eq.{version}")])
-            if not row:
-                raise Problem("not_found", "This model version does not exist.")
-            if row["status"] == "rejected":
-                raise Problem("invalid", "This model was refused before. It cannot be used.")
-            try:
-                built = self._build(row)
-            except BadModel as exc:
-                if row["status"] == "candidate":
-                    self._db.update("model_versions", {"status": "rejected", "note": str(exc)}, [("version", f"eq.{version}")])
-                raise Problem("invalid", f"The model was refused: {exc}. The last good model stays in use.") from exc
             self._db.rpc("activate_model", {"p_version": version, "p_actor": actor})
             built.info["status"] = "current"
             self._loaded, self._checked, self.last_error = built, time.monotonic(), None
             return built.info
 
     def rollback(self, actor: str) -> dict[str, Any]:
-        rows = self._db.select("model_versions", "version", [("status", "eq.previous")], order="activated_at.desc", limit=1)
+        """Goes back to the model trained before the current one. Doing it twice goes back two steps."""
+        now_used = self._db.first("model_versions", "trained_at", [("status", "eq.current")])
+        older = [("trained_at", f"lt.{now_used['trained_at']}")] if now_used else []
+        rows = self._db.select("model_versions", "version", [("status", "eq.previous"), *older], order="trained_at.desc", limit=1)
         if not rows:
             raise Problem("conflict", "There is no earlier model to go back to.")
         return self.activate(rows[0]["version"], actor)

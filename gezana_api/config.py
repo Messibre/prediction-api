@@ -26,6 +26,7 @@ class Config:
     gemini_models: tuple[str, ...]
     chat_user_daily: int
     chat_total_daily: int
+    address_header: str | None
     smtp_host: str | None
     smtp_port: int
     smtp_user: str | None
@@ -89,6 +90,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         gemini_models=tuple(m.strip() for m in (get("GEMINI_MODEL_CHAIN") or "gemini-2.5-flash").split(",") if m.strip()),
         chat_user_daily=int(get("CHAT_DAILY_USER_LIMIT") or 50),
         chat_total_daily=int(get("CHAT_DAILY_TOTAL_LIMIT") or 300),
+        address_header=get("CLIENT_ADDRESS_HEADER"),
         smtp_host=get("SMTP_HOST"),
         smtp_port=int(get("SMTP_PORT") or 587),
         smtp_user=get("SMTP_USER"),

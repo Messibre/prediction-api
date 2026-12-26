@@ -87,7 +87,7 @@ def _special(day: dict[str, Any]) -> str | None:
 def price_rows(db: Db, resort: Resort, days: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not days:
         return []
-    approved = {(r["date"], r["room_type"]): r for r in db.select("pricing_approvals", "date,room_type,approved_price,note,approved_by,updated_at,created_at", between("date", days[0]["date"], days[-1]["date"]), order="date,room_type")}
+    approved = {(r["date"], r["room_type"]): r for r in db.select("pricing_approvals", "date,room_type,approved_price,suggested_price,note,approved_by,updated_at,created_at", between("date", days[0]["date"], days[-1]["date"]), order="date,room_type")}
     rules, out = [r for r in _rules(db) if r["is_active"]], []
     for d in days:
         for rule in rules:
@@ -95,7 +95,7 @@ def price_rows(db: Db, resort: Resort, days: list[dict[str, Any]]) -> list[dict[
             out.append({
                 "date": d["date"], "weekday": d["weekday"], "occupancy_pct": d["occupancy_pct"], "demand": d["demand"], "room_type": rule["room_type"],
                 "base_rate": float(rule["base_rate"]), **suggest_price(rule, resort, d["weekday"], d["occupancy_pct"], d["demand"], _special(d)),
-                "approved": {"price": float(a["approved_price"]), "note": a["note"], "by": a["approved_by"], "at": a["updated_at"] or a["created_at"]} if a else None,
+                "approved": {"price": float(a["approved_price"]), "suggested_price": a["suggested_price"], "note": a["note"], "by": a["approved_by"], "at": a["updated_at"] or a["created_at"]} if a else None,
             })  # fmt: skip
     return out
 
@@ -119,6 +119,14 @@ def approve_price(body: PriceBody, request: Request, user: Lead):
     days = forecast_days(user.db, request.app.state.models.current(), resort, body.date, body.date)
     suggested = suggest_price(rule, resort, days[0]["weekday"], days[0]["occupancy_pct"], days[0]["demand"], _special(days[0]))["suggested_price"] if days else None
     user.db.upsert("pricing_approvals", {"date": body.date.isoformat(), "room_type": body.room_type, "approved_price": body.approved_price, "suggested_price": suggested, "note": body.note or None}, "date,room_type")
+    return {"ok": True}
+
+
+@router.delete("/pricing/approve/{day}/{room_type:path}")
+def withdraw_price(day: date, room_type: str, user: Lead):
+    _future(day)
+    if not user.db.delete("pricing_approvals", [("date", f"eq.{day}"), ("room_type", f"eq.{room_type}")]):
+        raise Problem("not_found", "There is no approved price for this day and room type.")
     return {"ok": True}
 
 
@@ -165,23 +173,25 @@ def revenue(request: Request, span: DateRange, user: Lead):
     db, resort, loaded, now_day = user.db, load_resort(user.db), request.app.state.models.current(), today()
     actual = {r["date"]: r for r in db.select("daily_occupancy", "date,rooms_sold,adr", between("date", start, min(end, now_day)), order="date") if r["rooms_sold"] is not None} if start <= now_day else {}
     ahead = {d["date"]: d for d in forecast_days(db, loaded, resort, start, end)}
+    sold_now = {r["room_type"] for r in db.select("pricing_rules", "room_type", [("is_active", "eq.true")], order="room_type")}
     prices = defaultdict(list)
-    for r in db.select("pricing_approvals", "date,approved_price", between("date", max(start, now_day), end), order="date,room_type") if end >= now_day else []:
-        prices[r["date"]].append(float(r["approved_price"]))
+    for r in db.select("pricing_approvals", "date,room_type,approved_price", between("date", max(start, now_day), end), order="date,room_type") if end >= now_day else []:
+        if r["room_type"] in sold_now:
+            prices[r["date"]].append(float(r["approved_price"]))
     before = {r["target_date"]: r for r in db.select("forecast_before", "target_date,predicted_rooms,made_on", between("target_date", start, end), order="target_date")}
 
     days = []
     for day in days_between(start, end):
         iso = day.isoformat()
         old = before.get(iso)
-        row: dict[str, Any] = {"date": iso, "kind": "none", "rooms": None, "occupancy_pct": None, "average_rate": None, "revenue": None,
+        row: dict[str, Any] = {"date": iso, "kind": "none", "set_by_manager": False, "rooms": None, "occupancy_pct": None, "average_rate": None, "revenue": None,
                "forecast_before": one(float(old["predicted_rooms"])) if old else None, "forecast_made_on": old["made_on"] if old else None}  # fmt: skip
         rate = None
         if iso in actual:
             row["kind"], row["rooms"] = "actual", float(actual[iso]["rooms_sold"])
             rate = float(actual[iso]["adr"]) if actual[iso]["adr"] is not None else None
         elif iso in ahead:
-            row["kind"], row["rooms"] = "forecast", ahead[iso]["rooms"]
+            row["kind"], row["rooms"], row["set_by_manager"] = "forecast", ahead[iso]["rooms"], ahead[iso]["source"] == "manager"
             rate = sum(prices[iso]) / len(prices[iso]) if prices[iso] else None
         row["occupancy_pct"] = resort.occupancy(row["rooms"])
         if rate is not None:
@@ -200,7 +210,7 @@ def revenue(request: Request, span: DateRange, user: Lead):
         }  # fmt: skip
 
     a, f = total("actual"), total("forecast")
-    pairs = [(d["rooms"], float(before[d["date"]]["predicted_rooms"])) for d in days if d["kind"] == "actual" and d["date"] in before]
+    pairs = [(d["rooms"], float(before[d["date"]]["predicted_rooms"])) for d in days if d["kind"] == "actual" and d["date"] in before and d["date"] < now_day.isoformat()]  # today is not finished
     enough = len(pairs) >= NEEDED_DAYS
     errors = [abs(x - y) for x, y in pairs]
     return {
