@@ -1,12 +1,12 @@
 # Local stand-in for Supabase: Postgres + PostgREST + Auth behind one address.
 # All keys below are made-up local values. They are not real secrets.
-name: gezana-dev
+name: ${STACK_NAME:-gezana-dev}
 services:
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_PASSWORD: postgres
-    ports: ["54322:5432"]
+    ports: ["${DB_PORT:-54322}:5432"]
     volumes:
       - ./init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
     healthcheck:
@@ -50,6 +50,6 @@ services:
   gateway:
     image: nginx:1.27-alpine
     depends_on: [auth, rest]
-    ports: ["54321:80"]
+    ports: ["${API_PORT:-54321}:80"]
     volumes:
       - ./gateway.conf:/etc/nginx/conf.d/default.conf:ro
