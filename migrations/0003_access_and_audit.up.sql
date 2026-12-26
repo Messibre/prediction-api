@@ -25,6 +25,13 @@ do $$ declare t record; begin
 revoke all on all sequences in schema public from anon;
 grant usage on all sequences in schema public to authenticated;
 
+-- The last forecast saved BEFORE each day. Accuracy uses only this.
+create view public.forecast_before with (security_invoker=true) as
+  select distinct on (target_date) target_date, made_on, predicted_rooms, model_version
+  from public.forecast_history where made_on<target_date order by target_date, made_on desc;
+revoke all on public.forecast_before from anon, authenticated;
+grant select on public.forecast_before to authenticated;
+
 -- Owner and manager: daily work.
 do $$ declare t text; begin
   foreach t in array array['daily_occupancy','events','staff','staff_schedule','staff_overrides','pricing_rules','pricing_approvals','forecast_overrides','feedback','promotions'] loop
@@ -60,6 +67,8 @@ create policy own_chat on public.chat_history for select to authenticated using 
 do $$ begin if not exists (select 1 from pg_roles where rolname='trainer') then create role trainer nologin noinherit; end if; end $$;
 grant trainer to authenticator;
 grant usage on schema public to trainer;
+grant usage on schema private to trainer; -- the stamp trigger reads who is calling
+grant execute on function private.claims() to trainer;
 grant select (date,rooms_sold) on public.daily_occupancy to trainer;
 grant select (date,event_name,event_type,expected_impact) on public.events to trainer;
 grant select (version,metrics,status) on public.model_versions to trainer;

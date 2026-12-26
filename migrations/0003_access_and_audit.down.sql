@@ -1,5 +1,6 @@
 -- WARNING: this removes the access rules. It does NOT give anon access back, on purpose.
 begin;
+drop view public.forecast_before;
 drop function public.set_forecast_override(date,numeric,numeric,text), public.set_staff_override(date,text,int,int,text),
   public.replace_draft_schedule(date,date,jsonb,int), public.publish_schedule(date,date), public.use_chat_ticket(text),
   public.count_chat_question(uuid,date,int,int), public.activate_model(text,text);
@@ -12,6 +13,7 @@ grant update,delete,truncate on public.audit_log to service_role;
 drop function private.audit_summary(text,jsonb), private.keep_one_owner(), private.audit_row(), private.stamp_actor(), private.is_owner(), private.is_lead(), private.my_staff_id(), private.app_role(), private.uid(), private.claims();
 revoke all on all tables in schema public from trainer;
 revoke usage on schema public from trainer;
+revoke usage on schema private from trainer;
 revoke trainer from authenticator;
 drop role trainer;
 commit;
