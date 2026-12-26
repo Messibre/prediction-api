@@ -6,9 +6,9 @@ Nothing in this file has been run. The owner runs it. Allow about two hours, at 
 ## 0. Before anything
 
 1. In Render, open the API service > Settings and turn **Auto-Deploy off**. (`render.yaml` also sets it to off, but the live setting decides until it is synced.)
-2. **Suspend the API service now.** Today anyone can download all data from it, without a login. Keep it suspended until step 6.
+2. **Suspend the API service now** and keep it suspended until step 6.
 3. In Vercel, turn off automatic production deploys, or be ready to merge the website only at step 6. Vercel may also build a preview for the pull request. The new website does not start without its settings, so give the preview none.
-4. Treat the data as possibly already read by strangers. Change these keys: Supabase service-role key, Gemini key, Hugging Face token, reload token.
+4. Change these keys, as after any large security update: Supabase service-role key, Gemini key, Hugging Face token, reload token.
 5. Check that the Hugging Face model repository is **private**. The model file holds the full history of rooms sold.
 
 ## 1. Backup
@@ -77,6 +77,6 @@ Each one is a single transaction: if it fails, nothing changes. After 0003 nobod
 
 ## 8. Going back
 
-- **Website or API broken, data fine:** redeploy the previous website, but **never** the previous API on the internet: it is open to everyone. Suspend the API instead and fix forward.
+- **Website or API broken, data fine:** redeploy the previous website, but **never** the previous API. Suspend the API instead and fix forward.
 - **Migration problem:** run `0003 ... down.sql`, then `0002 ... down.sql`. New accounts, model versions and forecast history are deleted. Tables stay closed to anonymous users. If in doubt, restore the backup.
 - **Bad forecast:** Settings > Model > Go back to the earlier version. No deploy is needed.

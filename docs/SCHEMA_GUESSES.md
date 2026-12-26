@@ -14,4 +14,4 @@ The schema was worked out from the code. Please compare each point with the real
 | `notification_preferences.user_email` may be empty | Same | Same |
 | `events.event_name` | The old code also tried `name` | Rename |
 | `ethiopian_holidays` | Its columns are not known | Not used any more: holidays come from `data/ethiopian_holidays.csv` |
-| `actual_vs_predicted`, `staffing_ratios` | Kept, not used. Anyone could write to the first one | Copy any good room numbers into `daily_occupancy` by hand |
+| `actual_vs_predicted`, `staffing_ratios` | Kept, not used | Copy any good room numbers into `daily_occupancy` by hand |
