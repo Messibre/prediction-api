@@ -23,6 +23,10 @@ Days = Annotated[int, Query(ge=1, le=365)]
 NEEDED_DAYS = 14
 
 
+def many(count: int, word: str, plural: str | None = None) -> str:
+    return f"{count} {word if count == 1 else plural or word + 's'}"
+
+
 @router.get("/me")
 def me(request: Request, user: Annotated[User, Depends(EVERYONE)]):
     # Service key: staff cannot read settings, but every page needs the currency.
@@ -272,15 +276,15 @@ def today_page(request: Request, tasks: BackgroundTasks, user: Lead):
             decisions.append({"kind": kind, "count": count, "title": title, "detail": detail, "href": href})
 
     waiting = [p for p in price_rows(db, resort, week) if p["suggested_price"] is not None and not p["approved"]]
-    ask("prices", len(waiting), f"{len(waiting)} prices to approve", f"For the next 7 days, first on {waiting[0]['date'] if waiting else ''}.", "/forecast?tab=prices")
+    ask("prices", len(waiting), f"{many(len(waiting), 'price')} to approve", f"For the next 7 days, first on {waiting[0]['date'] if waiting else ''}.", "/forecast?tab=prices")
     drafts = [s for s in ahead if s["status"] == "draft"]
-    ask("schedule", len(drafts), f"{len(drafts)} shifts are not published", "Staff cannot see draft shifts.", "/schedule")
+    ask("schedule", len(drafts), f"{many(len(drafts), 'shift is', 'shifts are')} not published", "Staff cannot see draft shifts.", "/schedule")
     gap = sum(max(0, c["needed"] - c["assigned"]) for c in cover if c["needed"] is not None)
-    ask("unfilled", gap, f"{gap} shifts without a person", "In the next 7 days, compared with the forecast need.", "/schedule")
+    ask("unfilled", gap, f"{many(gap, 'shift')} without a person", "In the next 7 days, compared with the forecast need.", "/schedule")
     known = {r["date"] for r in db.select("daily_occupancy", "date", [*between("date", day - timedelta(days=7), day - timedelta(days=1)), ("rooms_sold", "not.is.null")], order="date")}
-    ask("actuals", 7 - len(known), f"Enter rooms sold for {7 - len(known)} days", "Real numbers from the last 7 days are missing. The forecast learns from them.", "/revenue")
+    ask("actuals", 7 - len(known), f"Enter rooms sold for {many(7 - len(known), 'day')}", "Real numbers from the last 7 days are missing. The forecast learns from them.", "/revenue")
     bad = db.count("feedback", [("date", f"gte.{day - timedelta(days=7)}"), ("sentiment", "eq.negative")])
-    ask("feedback", bad, f"{bad} negative comments", "From guests in the last 7 days.", "/feedback?sentiment=negative")
+    ask("feedback", bad, f"{many(bad, 'negative comment')}", "From guests in the last 7 days.", "/feedback?sentiment=negative")
 
     clock, on = now().strftime("%H:%M"), []
     for s in shifts:
