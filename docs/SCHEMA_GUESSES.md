@@ -10,7 +10,7 @@ The schema was worked out from the code. Please compare each point with the real
 | `promotions.room_types` is `text[]` | Sent as a list | If `jsonb`, it should still work; test it |
 | `staff_schedule` times are `time` | Sent as `08:00` | If text, convert |
 | Unique: `daily_occupancy(date)`, `pricing_rules(room_type)`, `staffing_rules(department)`, `resort_settings(setting_key)`, `pricing_approvals(date,room_type)` | Needed to save without duplicates | Remove duplicates, then add the rule |
-| `notifications.user_email` may be empty | New rows use `user_id` | `alter column user_email drop not null` |
+| `notifications.user_email` may be empty | New rows use `user_id` | Migration 0002 already allows it |
 | `notification_preferences.user_email` may be empty | Same | Same |
 | `events.event_name` | The old code also tried `name` | Rename |
 | `ethiopian_holidays` | Its columns are not known | Not used any more: holidays come from `data/ethiopian_holidays.csv` |

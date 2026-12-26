@@ -21,7 +21,10 @@ Nothing in this file has been run. The owner runs it. Allow about two hours, at 
 The table definitions were not in the repositories. `migrations/0001_baseline.up.sql` is a guess made from the code.
 
 1. Run `scripts/check_schema.sql` in the Supabase SQL editor. It only reads.
-2. For every row it returns, stop and fix the migration or ask for help. Do not "just try".
+2. Read every row. **`column`** and **`unique rule`** must be solved first: stop and fix the migration, do not "just try".
+   The other rows tell you what the migrations will do: `old rule` is written down and removed (going back restores it),
+   `not known` is closed for people (check that no other program needs it), `duplicates` keep the newest value,
+   `department` names are changed to the four fixed names or to small letters.
 3. Restore the backup into a local copy, run the three migrations there, and start the API against it. Do this before touching the live database.
 
 Guesses to check: see `docs/SCHEMA_GUESSES.md`.
@@ -36,13 +39,14 @@ Guesses to check: see `docs/SCHEMA_GUESSES.md`.
 ## 4. Migrations
 
 Run in this order, each file in full: `0001_baseline.up.sql` (does nothing where tables exist), `0002_accounts_and_columns.up.sql`, `0003_access_and_audit.up.sql`.
-Each one is a single transaction: if it fails, nothing changes. After 0003 nobody without an account can read any table.
+Each one is a single transaction: if it fails, nothing changes. After 0003 nobody without an account can read any table, also tables this product does not know.
 
 ## 5. First owner, settings and model
 
 1. Set the variables from `.env.example` in your own shell and run
    `python scripts/create_owner.py --email you@... --name "Your Name"`. It prints a one-time link. It works once the website is live.
-   The link expires (Supabase default: 1 hour for some projects, up to 24 hours). Make it just before step 6, or use the reset link later.
+   The link expires (Supabase default: 1 hour for some projects, up to 24 hours). Make it just before step 6, or run the same command again for a new link.
+   If the script says the email has an old login, use another email, or delete that old login in Supabase > Authentication first.
 2. Set the variables in Render (see `.env.example`) and in Vercel (see the website README). In GitHub, for the training repository, see its README.
 3. Merge the **training** pull request. Run the workflow by hand with "only test" first and read the report. Then run it with publishing.
    The last step (telling the API) fails while the API is suspended. That is expected; do step 6.4.
@@ -67,6 +71,7 @@ Each one is a single transaction: if it fails, nothing changes. After 0003 nobod
 - Change a price, open it in another browser, and find it in the audit log.
 - Write one question to the assistant. The Gemini model name in the settings may be old: change `GEMINI_MODEL_CHAIN` if it fails.
 - Old shifts are marked as drafts, because the old "publish" button never published anything. Review and publish them.
+  **Do not press "Make a draft" for a week with old shifts you want to keep:** it replaces them. (The old ones stay readable in the audit log.)
 - People who used the old website may see "Old unsent data". Those prices and shifts never reached the server.
 
 ## 8. Going back
