@@ -7,11 +7,30 @@ create or replace function private.app_role() returns text language sql stable s
   select role from public.app_users where user_id=private.uid() and is_active $$;
 create or replace function private.my_staff_id() returns bigint language sql stable security definer set search_path='' as $$
   select staff_id from public.app_users where user_id=private.uid() and is_active $$;
+-- Empty for an account that was switched off, even while its login still works.
+create or replace function private.active_uid() returns uuid language sql stable security definer set search_path='' as $$
+  select user_id from public.app_users where user_id=private.uid() and is_active $$;
+create or replace function private.actor_email() returns text language sql stable security definer set search_path='' as $$
+  select coalesce((select email from public.app_users where user_id=private.uid()),private.claims()->>'email','system') $$;
 create or replace function private.is_lead() returns boolean language sql stable as $$ select coalesce(private.app_role() in ('owner','manager'),false) $$;
 create or replace function private.is_owner() returns boolean language sql stable as $$ select coalesce(private.app_role()='owner',false) $$;
 grant usage on schema private to authenticated, service_role;
 revoke all on all functions in schema private from public;
 grant execute on all functions in schema private to authenticated, service_role;
+
+-- Rules that are already in the live database would stay valid next to the new ones and could keep a table open.
+-- They are written down here first, then removed. The down step puts them back.
+create table private.policies_before as select * from pg_policies where schemaname='public';
+do $$ declare r record; begin
+  for r in select tablename,policyname from private.policies_before loop
+    execute format('drop policy %I on public.%I', r.policyname, r.tablename); end loop;
+  -- Tables, views and functions this app does not know are closed too, for people. The service key still works.
+  for r in select c.oid::regclass::text as name from pg_class c where c.relnamespace='public'::regnamespace and c.relkind in ('r','v','m','p','f') loop
+    execute format('revoke all on %s from public, anon, authenticated', r.name); end loop;
+  for r in select p.oid::regprocedure::text as name from pg_proc p where p.pronamespace='public'::regnamespace and p.prosecdef
+             and not exists (select 1 from pg_depend d where d.objid=p.oid and d.deptype='e') loop
+    execute format('revoke all on function %s from public, anon, authenticated', r.name); end loop; end $$;
+alter default privileges in schema public revoke all on tables from anon, authenticated;
 
 -- Close every table to people without an account.
 do $$ declare t record; begin
@@ -57,18 +76,18 @@ create policy own_staff_row on public.staff for select to authenticated using (s
 create policy own_published_shifts on public.staff_schedule for select to authenticated using (status='published' and staff_id=private.my_staff_id());
 -- Everyone: own notifications, own preferences, own chat.
 grant select,update,delete on public.notifications to authenticated;
-create policy own_notifications on public.notifications for all to authenticated using (user_id=private.uid()) with check (user_id=private.uid());
+create policy own_notifications on public.notifications for all to authenticated using (user_id=private.active_uid()) with check (user_id=private.active_uid());
 grant select,insert,update on public.notification_preferences to authenticated;
-create policy own_preferences on public.notification_preferences for all to authenticated using (user_id=private.uid()) with check (user_id=private.uid());
+create policy own_preferences on public.notification_preferences for all to authenticated using (user_id=private.active_uid()) with check (user_id=private.active_uid());
 grant select on public.chat_history to authenticated;
-create policy own_chat on public.chat_history for select to authenticated using (user_id=private.uid());
+create policy own_chat on public.chat_history for select to authenticated using (user_id=private.active_uid());
 
 -- The training job: two tables, only the columns it needs, and it may register a model.
 do $$ begin if not exists (select 1 from pg_roles where rolname='trainer') then create role trainer nologin noinherit; end if; end $$;
 grant trainer to authenticator;
 grant usage on schema public to trainer;
 grant usage on schema private to trainer; -- the stamp trigger reads who is calling
-grant execute on function private.claims() to trainer;
+grant execute on function private.claims(), private.actor_email() to trainer;
 grant select (date,rooms_sold) on public.daily_occupancy to trainer;
 grant select (date,event_name,event_type,expected_impact) on public.events to trainer;
 grant select (version,metrics,status) on public.model_versions to trainer;
@@ -80,7 +99,7 @@ create policy trainer_insert on public.model_versions for insert to trainer with
 
 -- Names in created_by / updated_by / approved_by always come from the verified login.
 create or replace function private.stamp_actor() returns trigger language plpgsql as $$
-declare who text := coalesce(private.claims()->>'email','system'); j jsonb := '{}'; begin
+declare who text := private.actor_email(); j jsonb := '{}'; begin
   if tg_op='INSERT' and to_jsonb(new) ? 'created_by' then j := j || jsonb_build_object('created_by',who); end if;
   if tg_op='UPDATE' and to_jsonb(new) ? 'created_by' then j := j || jsonb_build_object('created_by',to_jsonb(old)->'created_by'); end if;
   if to_jsonb(new) ? 'updated_by' then j := j || jsonb_build_object('updated_by',who); end if;
@@ -102,7 +121,7 @@ declare o jsonb := case when tg_op<>'INSERT' then to_jsonb(old) end; n jsonb := 
   d := d || jsonb_strip_nulls(jsonb_build_object('id',coalesce(n->>'id',o->>'id',n->>'staff_id',n->>'setting_key',n->>'user_id',n->>'version'),
        'date',coalesce(n->>'date',o->>'date'),'name',coalesce(n->>'name',n->>'title',n->>'department',n->>'room_type',n->>'email',o->>'title')));
   insert into public.audit_log(admin_email,actor_id,actor_role,action,details)
-    values (coalesce(private.claims()->>'email','system'),private.uid(),coalesce(private.app_role(),private.claims()->>'role','system'),
+    values (private.actor_email(),private.uid(),coalesce(private.app_role(),private.claims()->>'role','system'),
       tg_table_name||'.'||lower(tg_op),d);
   return null; end $$;
 do $$ declare t text; begin
@@ -115,16 +134,23 @@ revoke all on function private.audit_row(), private.stamp_actor() from authentic
 
 -- An owner cannot lock everybody out.
 create or replace function private.keep_one_owner() returns trigger language plpgsql security definer set search_path='' as $$ begin
+  perform pg_advisory_xact_lock(hashtext('last_owner')); -- two owners switching each other off at the same moment
   if old.role='owner' and old.is_active and (new.role<>'owner' or not new.is_active)
      and not exists (select 1 from public.app_users where role='owner' and is_active and user_id<>old.user_id) then
     raise exception 'last_owner' using errcode='23514'; end if;
   return new; end $$;
 create trigger b_keep_owner before update on public.app_users for each row execute function private.keep_one_owner();
 
+-- Rooms sold are facts, so a future day is a mistake. It would also stop the training job.
+create or replace function private.no_future_rooms() returns trigger language plpgsql as $$ begin
+  if new.date>(now() at time zone 'Africa/Addis_Ababa')::date then raise exception 'future day' using errcode='23514'; end if;
+  return new; end $$;
+create trigger b_no_future before insert or update on public.daily_occupancy for each row execute function private.no_future_rooms();
+
 -- Several-step changes, each done in one transaction with one clear audit row.
 create or replace function private.audit_summary(p_action text,p_details jsonb) returns void language plpgsql security definer set search_path='' as $$ begin
   insert into public.audit_log(admin_email,actor_id,actor_role,action,details)
-  values (coalesce(private.claims()->>'email','system'),private.uid(),coalesce(private.app_role(),'system'),p_action,p_details); end $$;
+  values (private.actor_email(),private.uid(),coalesce(private.app_role(),'system'),p_action,p_details); end $$;
 
 create or replace function public.set_forecast_override(p_date date,p_rooms numeric,p_original numeric,p_reason text) returns void language plpgsql as $$ begin
   perform set_config('app.audit_summary','on',true);
@@ -136,14 +162,19 @@ create or replace function public.set_staff_override(p_date date,p_department te
   update public.staff_overrides set is_current=false where date=p_date and department=p_department and is_current;
   perform set_config('app.audit_summary','',true);
   insert into public.staff_overrides(date,department,recommended_count,approved_count,reason) values (p_date,p_department,p_recommended,p_approved,p_reason); end $$;
-create or replace function public.replace_draft_schedule(p_start date,p_end date,p_shifts jsonb,p_unfilled int) returns int language plpgsql as $$ declare c int; begin
+create or replace function public.clear_staff_override(p_date date,p_department text) returns boolean language plpgsql as $$ begin
+  update public.staff_overrides set is_current=false where date=p_date and department=p_department and is_current;
+  return found; end $$;
+create or replace function public.replace_draft_schedule(p_start date,p_end date,p_shifts jsonb,p_unfilled int) returns int language plpgsql as $$ declare c int; old jsonb; begin
   if not private.is_lead() then raise exception 'not allowed' using errcode='42501'; end if;
   perform set_config('app.audit_summary','on',true);
+  select jsonb_agg(jsonb_build_object('staff_id',staff_id,'date',date,'shift_start',shift_start,'shift_end',shift_end,'department',department)) into old
+    from public.staff_schedule where date between p_start and p_end and status='draft' and source='legacy';
   delete from public.staff_schedule where date between p_start and p_end and status='draft' and source in ('generated','legacy');
   insert into public.staff_schedule(staff_id,date,shift_start,shift_end,department,status,source)
     select (s->>'staff_id')::bigint,(s->>'date')::date,(s->>'shift_start')::time,(s->>'shift_end')::time,s->>'department','draft','generated' from jsonb_array_elements(p_shifts) s;
   get diagnostics c = row_count;
-  perform private.audit_summary('schedule.generated',jsonb_build_object('start_date',p_start,'end_date',p_end,'shifts',c,'unfilled',p_unfilled));
+  perform private.audit_summary('schedule.generated',jsonb_build_object('start_date',p_start,'end_date',p_end,'shifts',c,'unfilled',p_unfilled,'old_shifts_replaced',coalesce(old,'[]')));
   perform set_config('app.audit_summary','',true);
   return c; end $$;
 create or replace function public.publish_schedule(p_start date,p_end date) returns setof bigint language plpgsql as $$ declare ids bigint[]; begin
@@ -173,11 +204,11 @@ create or replace function public.activate_model(p_version text,p_actor text) re
   insert into public.audit_log(admin_email,actor_role,action,details) values (p_actor,'system','model.activated',jsonb_build_object('version',p_version));
   perform set_config('app.audit_summary','',true); end $$;
 do $$ declare f text; begin
-  foreach f in array array['set_forecast_override(date,numeric,numeric,text)','set_staff_override(date,text,int,int,text)','replace_draft_schedule(date,date,jsonb,int)','publish_schedule(date,date)','use_chat_ticket(text)','count_chat_question(uuid,date,int,int)','activate_model(text,text)'] loop
+  foreach f in array array['set_forecast_override(date,numeric,numeric,text)','set_staff_override(date,text,int,int,text)','clear_staff_override(date,text)','replace_draft_schedule(date,date,jsonb,int)','publish_schedule(date,date)','use_chat_ticket(text)','count_chat_question(uuid,date,int,int)','activate_model(text,text)'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated', f);
     execute format('grant execute on function public.%s to service_role', f);
   end loop;
-  foreach f in array array['set_forecast_override(date,numeric,numeric,text)','set_staff_override(date,text,int,int,text)','replace_draft_schedule(date,date,jsonb,int)','publish_schedule(date,date)'] loop
+  foreach f in array array['set_forecast_override(date,numeric,numeric,text)','set_staff_override(date,text,int,int,text)','clear_staff_override(date,text)','replace_draft_schedule(date,date,jsonb,int)','publish_schedule(date,date)'] loop
     execute format('grant execute on function public.%s to authenticated', f); end loop; end $$;
 revoke all on function private.audit_summary(text,jsonb) from public;
 grant execute on function private.audit_summary(text,jsonb) to authenticated;

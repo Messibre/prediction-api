@@ -1,5 +1,5 @@
 -- READ ONLY. Run this on the live database BEFORE the migrations (Supabase > SQL editor). It changes nothing.
--- Every row it returns needs a decision. No rows = the live tables match what the migrations expect.
+-- Read every row. "column" and "unique rule" must be solved before the migrations. The others tell you what will change.
 with want(t, c, kind) as (values
  ('daily_occupancy','date','date'),('daily_occupancy','rooms_sold','number'),('daily_occupancy','adr','number'),
  ('events','id','id'),('events','date','date'),('events','event_name','text'),('events','event_type','text'),('events','expected_impact','text'),('events','source','text'),('events','description','text'),
@@ -29,6 +29,28 @@ union all
 select 'unique rule', r.t||' ('||array_to_string(r.cols,',')||')', 'is missing. The API needs it to save without duplicates.'
 from (values ('daily_occupancy',array['date']),('staffing_rules',array['department']),('pricing_rules',array['room_type']),('resort_settings',array['setting_key'])) r(t,cols)
 where not exists (select 1 from pg_index x join pg_class c on c.oid=x.indrelid join pg_namespace n on n.oid=c.relnamespace and n.nspname='public'
-  where c.relname=r.t and x.indisunique and x.indpred is null and (select array_agg(a.attname::text order by a.attname) from pg_attribute a where a.attrelid=c.oid and a.attnum=any(x.indkey))=r.cols);
--- Also check by hand for duplicates that would stop migration 0002:
---   select date, room_type, count(*) from pricing_approvals group by 1,2 having count(*)>1;
+  where c.relname=r.t and x.indisunique and x.indpred is null and (select array_agg(a.attname::text order by a.attname) from pg_attribute a where a.attrelid=c.oid and a.attnum=any(x.indkey))=r.cols)
+union all
+select 'old rule', tablename||': '||policyname, 'is a rule for '||array_to_string(roles,',')||'. Migration 0003 writes it down and removes it.' from pg_policies where schemaname='public'
+union all
+select 'not known', c.relname, 'is not used by this app. Migration 0003 closes it for anon and logged-in people. Does another app need it?'
+from pg_class c where c.relnamespace='public'::regnamespace and c.relkind in ('r','v','m','p','f') and c.relname not in (select t from want)
+  and c.relname not in ('ethiopian_holidays','app_users','chat_tickets','chat_usage','forecast_history','forecast_before','model_versions')
+  and (has_table_privilege('anon',c.oid,'select,insert,update,delete') or has_table_privilege('authenticated',c.oid,'select,insert,update,delete'))
+union all
+select 'not known', p.oid::regprocedure::text, 'is a function with full rights that people can call. Migration 0003 closes it.'
+from pg_proc p where p.pronamespace='public'::regnamespace and p.prosecdef and has_function_privilege('anon',p.oid,'execute')
+  and not exists (select 1 from pg_depend d where d.objid=p.oid and d.deptype='e')
+union all
+select 'duplicates', 'pricing_approvals '||date||' '||room_type, 'has '||count(*)||' prices. The newest is used, the others move to a side table.' from public.pricing_approvals group by date,room_type having count(*)>1
+union all
+select 'duplicates', 'forecast_overrides '||date, 'has '||count(*)||' values. The newest is used, the others are kept.' from public.forecast_overrides group by date having count(*)>1
+union all
+select 'duplicates', 'staff_overrides '||date||' '||department, 'has '||count(*)||' values. The newest is used, the others are kept.' from public.staff_overrides group by date,department having count(*)>1
+union all
+select 'department', t||': '||coalesce(department,'(empty)'), 'is used '||n||' times. Compare the names: after the migration they are front_desk, housekeeping, f_and_b, maintenance, or the old name in small letters.'
+from (select 'staff' t,department,count(*) n from public.staff group by 2 union all select 'staffing_rules',department,count(*) from public.staffing_rules group by 2
+  union all select 'staff_schedule',department,count(*) from public.staff_schedule group by 2) d
+where coalesce(department,'') not in ('front_desk','housekeeping','f_and_b','maintenance')
+;
+-- If this stops with "relation does not exist", that table is missing. Note its name: migration 0001 will create it.

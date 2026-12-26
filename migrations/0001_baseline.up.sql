@@ -2,6 +2,7 @@
 -- This was worked out from the code. It is a GUESS: compare it with the live
 -- database using scripts/check_schema.sql before you run anything else.
 -- "if not exists" means it changes nothing where a table already exists.
+begin;
 create table if not exists public.daily_occupancy (
   id bigserial primary key, date date not null unique,
   rooms_sold numeric, adr numeric, created_at timestamptz default now());
@@ -59,3 +60,4 @@ create table if not exists public.resort_settings (
 create table if not exists public.chat_history (
   id bigserial primary key, session_id text not null, role text not null, content text not null,
   created_at timestamptz default now());
+commit;

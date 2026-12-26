@@ -11,14 +11,16 @@ create table public.app_users (
   is_active boolean not null default true,
   created_at timestamptz not null default now());
 
--- One spelling for each department. The old value is kept for the down step.
+-- One spelling for each department. The old value is kept for the down step. Names in any alphabet stay different.
 create or replace function private.norm_dept(v text) returns text language sql immutable as $$
   select case
-    when lower(v) like '%house%' then 'housekeeping'
-    when lower(v) like '%front%' then 'front_desk'
-    when lower(replace(replace(v,' ','_'),'&','_')) in ('f_b','f_and_b','f__b','fb') or lower(v) like '%restaurant%' or lower(v) like '%food%' then 'f_and_b'
-    when lower(v) like '%maint%' then 'maintenance'
-    else lower(regexp_replace(trim(v),'[^a-zA-Z0-9]+','_','g')) end $$;
+    when k like '%front%' or k like '%reception%' then 'front_desk'
+    when k like '%house%' then 'housekeeping'
+    when k in ('f_b','f_and_b','fb') or k like '%restaurant%' or k like '%food%' then 'f_and_b'
+    when k like '%maint%' then 'maintenance'
+    when k='' then 'other'
+    else left(k,40) end
+  from (select trim(both '_' from regexp_replace(lower(v),'[^[:alnum:]]+','_','g')) k) x $$;
 do $$ declare t text; begin
   foreach t in array array['staff','staff_schedule','staff_overrides'] loop
     execute format('alter table public.%I add column if not exists department_before text', t);
@@ -38,8 +40,13 @@ alter table public.staffing_rules
   add column rate_confirmed_at timestamptz,
   add column values_before jsonb;
 update public.staffing_rules r set values_before = jsonb_build_object('guest_ratio',guest_ratio,'min_staff',min_staff,'max_staff',max_staff,'department',department);
-update public.staffing_rules r set guest_ratio=s.guest_ratio, min_staff=s.min_staff, max_staff=s.max_staff, is_active=s.is_active
+update public.staffing_rules r set guest_ratio=coalesce(s.guest_ratio,r.guest_ratio), min_staff=coalesce(s.min_staff,r.min_staff), max_staff=s.max_staff, is_active=coalesce(s.is_active,true)
   from public.staffing_ratios s where private.norm_dept(s.department)=private.norm_dept(r.department);
+-- If two old rows mean the same department, one is used and the other stays in the table, switched off.
+update public.staffing_rules r set department=private.norm_dept(department) where department<>private.norm_dept(department)
+  and not exists (select 1 from public.staffing_rules o where o.department<>r.department and private.norm_dept(o.department)=private.norm_dept(r.department)
+    and (o.department=private.norm_dept(r.department) or o.department<r.department));
+update public.staffing_rules set is_active=false where department<>private.norm_dept(department);
 
 alter table public.staff_schedule
   add column status text not null default 'draft' check (status in ('draft','published')),
@@ -51,25 +58,33 @@ create index staff_schedule_date on public.staff_schedule(date);
 
 alter table public.pricing_approvals
   add column suggested_price numeric, add column note text, add column approved_by text, add column updated_at timestamptz;
+-- Older prices for the same day and room move to a side table, so nothing is lost. The down step puts them back.
+create table private.old_pricing_approvals as select * from public.pricing_approvals o where exists (
+  select 1 from public.pricing_approvals n where n.date=o.date and n.room_type=o.room_type
+    and (coalesce(n.created_at,'-infinity'),n.id)>(coalesce(o.created_at,'-infinity'),o.id));
+delete from public.pricing_approvals where id in (select id from private.old_pricing_approvals);
 create unique index if not exists pricing_approvals_date_room on public.pricing_approvals(date,room_type);
 
 -- The old upsert could store several rows for one day. Keep them all, but only one is current.
 alter table public.forecast_overrides add column is_current boolean not null default true;
 update public.forecast_overrides o set is_current=false where exists (
-  select 1 from public.forecast_overrides n where n.date=o.date and (n.created_at,n.id)>(o.created_at,o.id));
+  select 1 from public.forecast_overrides n where n.date=o.date and (coalesce(n.created_at,'-infinity'),n.id)>(coalesce(o.created_at,'-infinity'),o.id));
 create unique index forecast_overrides_one_current on public.forecast_overrides(date) where is_current;
 alter table public.staff_overrides add column is_current boolean not null default true;
 update public.staff_overrides o set is_current=false where exists (
-  select 1 from public.staff_overrides n where n.date=o.date and n.department=o.department and (n.updated_at,n.id)>(o.updated_at,o.id));
+  select 1 from public.staff_overrides n where n.date=o.date and n.department=o.department and (coalesce(n.updated_at,'-infinity'),n.id)>(coalesce(o.updated_at,'-infinity'),o.id));
 create unique index staff_overrides_one_current on public.staff_overrides(date,department) where is_current;
 
 alter table public.daily_occupancy add column updated_by text, add column updated_at timestamptz;
 alter table public.promotions add column created_by text;
 alter table public.feedback add column created_by text;
 alter table public.events add column created_by text;
+-- New rows belong to an account (user_id), not to an email address.
 alter table public.notifications add column user_id uuid;
+alter table public.notifications alter column user_email drop not null;
 create index notifications_user on public.notifications(user_id,created_at desc);
 alter table public.notification_preferences add column user_id uuid;
+alter table public.notification_preferences alter column user_email drop not null;
 create unique index notification_preferences_user_type on public.notification_preferences(user_id,notification_type) where user_id is not null;
 alter table public.audit_log add column actor_id uuid, add column actor_role text;
 create index audit_log_created on public.audit_log(created_at desc);
