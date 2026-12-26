@@ -1,0 +1,99 @@
+ds,holiday,name,tentative,lower_window,upper_window,source
+2023-01-07,genna,Genna (Christmas),false,0,0,Proclamation 1334/2024; date computed
+2023-01-19,timkat,Timkat (Epiphany),false,0,0,Proclamation 1334/2024; date computed
+2023-03-02,adwa_victory_day,Adwa Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2023-04-14,siklet,Siklet (Good Friday),false,0,0,Proclamation 1334/2024; date computed
+2023-04-16,fasika,Fasika (Easter),false,0,0,Proclamation 1334/2024; date computed
+2023-04-21,eid_al_fitr,Eid al-Fitr,false,0,0,Celebration reported in Ethiopian news
+2023-05-01,labour_day,Labour Day,false,0,0,Proclamation 1334/2024; date computed
+2023-05-05,patriots_victory_day,Patriots' Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2023-05-28,derg_downfall_day,Derg Downfall Day,false,0,0,Public holiday until 2024; date computed
+2023-06-28,eid_al_adha,Eid al-Adha (Arefa),false,0,0,Celebration reported in Ethiopian news
+2023-09-12,ethiopian_new_year,Enkutatash (New Year),false,0,0,Proclamation 1334/2024; date computed
+2023-09-27,mawlid,Mawlid,false,0,0,Celebration reported in Ethiopian news
+2023-09-28,meskel,Meskel,false,0,0,Proclamation 1334/2024; date computed
+2024-01-07,genna,Genna (Christmas),false,0,0,Proclamation 1334/2024; date computed
+2024-01-20,timkat,Timkat (Epiphany),false,0,0,Proclamation 1334/2024; date computed
+2024-03-02,adwa_victory_day,Adwa Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2024-04-10,eid_al_fitr,Eid al-Fitr,false,0,0,Celebration reported in Ethiopian news
+2024-05-01,labour_day,Labour Day,false,0,0,Proclamation 1334/2024; date computed
+2024-05-03,siklet,Siklet (Good Friday),false,0,0,Proclamation 1334/2024; date computed
+2024-05-05,fasika,Fasika (Easter),false,0,0,Proclamation 1334/2024; date computed
+2024-05-05,patriots_victory_day,Patriots' Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2024-05-28,derg_downfall_day,Derg Downfall Day,false,0,0,Public holiday until 2024; date computed
+2024-06-16,eid_al_adha,Eid al-Adha (Arefa),false,0,0,Celebration reported in Ethiopian news
+2024-09-11,ethiopian_new_year,Enkutatash (New Year),false,0,0,Proclamation 1334/2024; date computed
+2024-09-15,mawlid,Mawlid,false,0,0,Celebration reported in Ethiopian news
+2024-09-27,meskel,Meskel,false,0,0,Proclamation 1334/2024; date computed
+2025-01-07,genna,Genna (Christmas),false,0,0,Proclamation 1334/2024; date computed
+2025-01-19,timkat,Timkat (Epiphany),false,0,0,Proclamation 1334/2024; date computed
+2025-03-02,adwa_victory_day,Adwa Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2025-03-30,eid_al_fitr,Eid al-Fitr,false,0,0,Celebration reported in Ethiopian news
+2025-04-18,siklet,Siklet (Good Friday),false,0,0,Proclamation 1334/2024; date computed
+2025-04-20,fasika,Fasika (Easter),false,0,0,Proclamation 1334/2024; date computed
+2025-05-01,labour_day,Labour Day,false,0,0,Proclamation 1334/2024; date computed
+2025-05-05,patriots_victory_day,Patriots' Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2025-06-06,eid_al_adha,Eid al-Adha (Arefa),false,0,0,Celebration reported in Ethiopian news
+2025-09-05,mawlid,Mawlid,false,0,0,Celebration reported in Ethiopian news
+2025-09-11,ethiopian_new_year,Enkutatash (New Year),false,0,0,Proclamation 1334/2024; date computed
+2025-09-27,meskel,Meskel,false,0,0,Proclamation 1334/2024; date computed
+2026-01-07,genna,Genna (Christmas),false,0,0,Proclamation 1334/2024; date computed
+2026-01-19,timkat,Timkat (Epiphany),false,0,0,Proclamation 1334/2024; date computed
+2026-03-02,adwa_victory_day,Adwa Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2026-03-20,eid_al_fitr,Eid al-Fitr,false,0,0,Celebration reported in Ethiopian news
+2026-04-10,siklet,Siklet (Good Friday),false,0,0,Proclamation 1334/2024; date computed
+2026-04-12,fasika,Fasika (Easter),false,0,0,Proclamation 1334/2024; date computed
+2026-05-01,labour_day,Labour Day,false,0,0,Proclamation 1334/2024; date computed
+2026-05-05,patriots_victory_day,Patriots' Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2026-05-27,eid_al_adha,Eid al-Adha (Arefa),false,0,0,Celebration reported in Ethiopian news
+2026-08-25,mawlid,Mawlid,false,0,0,Celebration reported in Ethiopian news
+2026-09-11,ethiopian_new_year,Enkutatash (New Year),false,0,0,Proclamation 1334/2024; date computed
+2026-09-27,meskel,Meskel,false,0,0,Proclamation 1334/2024; date computed
+2027-01-07,genna,Genna (Christmas),false,0,0,Proclamation 1334/2024; date computed
+2027-01-19,timkat,Timkat (Epiphany),false,0,0,Proclamation 1334/2024; date computed
+2027-03-02,adwa_victory_day,Adwa Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2027-03-09,eid_al_fitr,Eid al-Fitr,true,0,0,Estimate (moon based); package holidays 0.111
+2027-04-30,siklet,Siklet (Good Friday),false,0,0,Proclamation 1334/2024; date computed
+2027-05-01,labour_day,Labour Day,false,0,0,Proclamation 1334/2024; date computed
+2027-05-02,fasika,Fasika (Easter),false,0,0,Proclamation 1334/2024; date computed
+2027-05-05,patriots_victory_day,Patriots' Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2027-05-16,eid_al_adha,Eid al-Adha (Arefa),true,0,0,Estimate (moon based); package holidays 0.111
+2027-08-14,mawlid,Mawlid,true,0,0,Estimate (moon based); package holidays 0.111
+2027-09-12,ethiopian_new_year,Enkutatash (New Year),false,0,0,Proclamation 1334/2024; date computed
+2027-09-28,meskel,Meskel,false,0,0,Proclamation 1334/2024; date computed
+2028-01-07,genna,Genna (Christmas),false,0,0,Proclamation 1334/2024; date computed
+2028-01-20,timkat,Timkat (Epiphany),false,0,0,Proclamation 1334/2024; date computed
+2028-02-26,eid_al_fitr,Eid al-Fitr,true,0,0,Estimate (moon based); package holidays 0.111
+2028-03-02,adwa_victory_day,Adwa Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2028-04-14,siklet,Siklet (Good Friday),false,0,0,Proclamation 1334/2024; date computed
+2028-04-16,fasika,Fasika (Easter),false,0,0,Proclamation 1334/2024; date computed
+2028-05-01,labour_day,Labour Day,false,0,0,Proclamation 1334/2024; date computed
+2028-05-05,eid_al_adha,Eid al-Adha (Arefa),true,0,0,Estimate (moon based); package holidays 0.111
+2028-05-05,patriots_victory_day,Patriots' Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2028-08-03,mawlid,Mawlid,true,0,0,Estimate (moon based); package holidays 0.111
+2028-09-11,ethiopian_new_year,Enkutatash (New Year),false,0,0,Proclamation 1334/2024; date computed
+2028-09-27,meskel,Meskel,false,0,0,Proclamation 1334/2024; date computed
+2029-01-07,genna,Genna (Christmas),false,0,0,Proclamation 1334/2024; date computed
+2029-01-19,timkat,Timkat (Epiphany),false,0,0,Proclamation 1334/2024; date computed
+2029-02-14,eid_al_fitr,Eid al-Fitr,true,0,0,Estimate (moon based); package holidays 0.111
+2029-03-02,adwa_victory_day,Adwa Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2029-04-06,siklet,Siklet (Good Friday),false,0,0,Proclamation 1334/2024; date computed
+2029-04-08,fasika,Fasika (Easter),false,0,0,Proclamation 1334/2024; date computed
+2029-04-24,eid_al_adha,Eid al-Adha (Arefa),true,0,0,Estimate (moon based); package holidays 0.111
+2029-05-01,labour_day,Labour Day,false,0,0,Proclamation 1334/2024; date computed
+2029-05-05,patriots_victory_day,Patriots' Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2029-07-24,mawlid,Mawlid,true,0,0,Estimate (moon based); package holidays 0.111
+2029-09-11,ethiopian_new_year,Enkutatash (New Year),false,0,0,Proclamation 1334/2024; date computed
+2029-09-27,meskel,Meskel,false,0,0,Proclamation 1334/2024; date computed
+2030-01-07,genna,Genna (Christmas),false,0,0,Proclamation 1334/2024; date computed
+2030-01-19,timkat,Timkat (Epiphany),false,0,0,Proclamation 1334/2024; date computed
+2030-02-04,eid_al_fitr,Eid al-Fitr,true,0,0,Estimate (moon based); package holidays 0.111
+2030-03-02,adwa_victory_day,Adwa Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2030-04-13,eid_al_adha,Eid al-Adha (Arefa),true,0,0,Estimate (moon based); package holidays 0.111
+2030-04-26,siklet,Siklet (Good Friday),false,0,0,Proclamation 1334/2024; date computed
+2030-04-28,fasika,Fasika (Easter),false,0,0,Proclamation 1334/2024; date computed
+2030-05-01,labour_day,Labour Day,false,0,0,Proclamation 1334/2024; date computed
+2030-05-05,patriots_victory_day,Patriots' Victory Day,false,0,0,Proclamation 1334/2024; date computed
+2030-07-13,mawlid,Mawlid,true,0,0,Estimate (moon based); package holidays 0.111
+2030-09-11,ethiopian_new_year,Enkutatash (New Year),false,0,0,Proclamation 1334/2024; date computed
+2030-09-27,meskel,Meskel,false,0,0,Proclamation 1334/2024; date computed
