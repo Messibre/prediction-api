@@ -85,7 +85,9 @@ def test_price_approval_is_saved_and_logged(manager, owner, raw):
     for step in row["steps"]:
         expected *= step["multiplier"]
     assert row["suggested_price"] == pytest.approx(expected, abs=0.01) and row["reasons"]
-    assert manager("POST", "/pricing/approve", json={"date": target, "room_type": "Standard", "approved_price": 3333, "note": "Long weekend"}).status_code == 200
+    assert (
+        manager("POST", "/pricing/approve", json={"date": target, "room_type": "Standard", "approved_price": 3333, "note": "Long weekend"}).status_code == 200
+    )
     seen = next(r for r in owner("GET", "/pricing?days=10").json()["rows"] if r["date"] == target and r["room_type"] == "Standard")
     assert seen["approved"]["price"] == 3333 and seen["approved"]["by"] == "manager@example.test"
     saved = raw.first("pricing_approvals", "approved_price,suggested_price,note", [("date", f"eq.{target}"), ("room_type", "eq.Standard")])
@@ -113,7 +115,15 @@ def test_event_and_weekend_change_the_price(manager):
 
 
 def test_new_room_type_and_delete(manager):
-    rule = {"room_type": "Villa / 1", "base_rate": 9000, "low_demand_multiplier": 1, "medium_demand_multiplier": 1, "high_demand_multiplier": 1.3, "weekend_multiplier": 1, "holiday_multiplier": 1}
+    rule = {
+        "room_type": "Villa / 1",
+        "base_rate": 9000,
+        "low_demand_multiplier": 1,
+        "medium_demand_multiplier": 1,
+        "high_demand_multiplier": 1.3,
+        "weekend_multiplier": 1,
+        "holiday_multiplier": 1,
+    }
     assert manager("PUT", "/pricing/rules", json=rule).status_code == 200
     assert manager("PUT", "/pricing/rules", json=rule | {"base_rate": 9500}).status_code == 200
     assert [r["base_rate"] for r in manager("GET", "/pricing/rules").json()["rules"] if r["room_type"] == "Villa / 1"] == [9500]
@@ -125,11 +135,23 @@ def test_new_room_type_and_delete(manager):
 
 
 def test_promotion_create_update_delete(manager, raw):
-    body = {"title": "New offer", "description": None, "start_date": day(1), "end_date": day(4), "discount_percent": 10, "room_types": ["Lake view"], "is_active": True}
+    body = {
+        "title": "New offer",
+        "description": None,
+        "start_date": day(1),
+        "end_date": day(4),
+        "discount_percent": 10,
+        "room_types": ["Lake view"],
+        "is_active": True,
+    }
     made = manager("POST", "/promotions", json=body)
     assert made.status_code == 200
     pid = made.json()["id"]
-    assert raw.first("promotions", "title,start_date,created_by", [("id", f"eq.{pid}")]) == {"title": "New offer", "start_date": day(1), "created_by": "manager@example.test"}
+    assert raw.first("promotions", "title,start_date,created_by", [("id", f"eq.{pid}")]) == {
+        "title": "New offer",
+        "start_date": day(1),
+        "created_by": "manager@example.test",
+    }
     assert manager("PUT", f"/promotions/{pid}", json=body | {"discount_percent": 25}).status_code == 200
     assert next(p for p in manager("GET", "/promotions").json()["promotions"] if p["id"] == pid)["discount_percent"] == 25
     assert manager("PUT", f"/promotions/{pid}", json=body | {"end_date": day(0)}).status_code == 422
@@ -151,7 +173,11 @@ def test_feedback_never_takes_room_numbers(manager, raw):
 
 def test_actual_rooms(manager, raw):
     assert manager("PUT", "/occupancy", json={"date": day(-1), "rooms_sold": 77, "average_rate": 3100}).status_code == 200
-    assert raw.first("daily_occupancy", "rooms_sold,adr,updated_by", [("date", f"eq.{day(-1)}")]) == {"rooms_sold": 77, "adr": 3100, "updated_by": "manager@example.test"}
+    assert raw.first("daily_occupancy", "rooms_sold,adr,updated_by", [("date", f"eq.{day(-1)}")]) == {
+        "rooms_sold": 77,
+        "adr": 3100,
+        "updated_by": "manager@example.test",
+    }
     for bad in ({"date": day(1), "rooms_sold": 5}, {"date": day(-1), "rooms_sold": 121}, {"date": day(-1), "rooms_sold": -1}):
         assert manager("PUT", "/occupancy", json=bad).status_code == 422
     wipe(raw, "daily_occupancy", day(-1), day(-1))
@@ -305,7 +331,14 @@ def test_notifications_and_preferences(manager, owner, raw):
     prefs = manager("GET", "/notification-preferences").json()["preferences"]
     try:
         for _ in range(2):
-            assert manager("PUT", "/notification-preferences", json={"preferences": [p | {"is_enabled": p["notification_type"] != "override_confirmation"} for p in prefs]}).status_code == 200
+            assert (
+                manager(
+                    "PUT",
+                    "/notification-preferences",
+                    json={"preferences": [p | {"is_enabled": p["notification_type"] != "override_confirmation"} for p in prefs]},
+                ).status_code
+                == 200
+            )
         manager("DELETE", "/notifications/clear-all")
         manager("POST", "/override", json={"date": day(20), "rooms": 30, "reason": "test"})
         assert manager("GET", "/notifications").json()["notifications"] == []  # switched off
@@ -319,7 +352,10 @@ def test_notifications_and_preferences(manager, owner, raw):
 
 
 def test_exports(manager, raw):
-    bad = raw.insert("feedback", {"date": day(-6), "guest_name": '=HYPERLINK("http://x")', "rating": 3, "comment": "+1 <b>good</b> ሰላም", "sentiment": "neutral", "source": "survey"})[0]
+    bad = raw.insert(
+        "feedback",
+        {"date": day(-6), "guest_name": '=HYPERLINK("http://x")', "rating": 3, "comment": "+1 <b>good</b> ሰላም", "sentiment": "neutral", "source": "survey"},
+    )[0]
     q = f"?start_date={day(-6)}&end_date={day(-6)}"
     res = manager("GET", "/exports/feedback" + q)
     rows = list(csv.DictReader(io.StringIO(res.content.decode("utf-8-sig"))))
@@ -367,6 +403,64 @@ def test_today(manager, staff):
     assert {d["kind"] for d in body["decisions"]} >= {"prices", "unfilled", "actuals"}
     assert body["changes"] and all(d["count"] > 0 for d in body["decisions"])
     assert staff("GET", "/today").status_code == 403
+
+
+def test_today_shows_every_published_shift_of_today(manager, raw, empty_schedule, monkeypatch):
+    from datetime import datetime
+
+    from gezana_api import routes_plan
+
+    raw.insert("staff_schedule", [
+        {"staff_id": 1, "date": day(-1), "shift_start": "22:00", "shift_end": "06:00", "department": "front_desk", "status": "published"},
+        {"staff_id": 2, "date": day(0), "shift_start": "08:00", "shift_end": "16:00", "department": "front_desk", "status": "published"},
+        {"staff_id": 3, "date": day(0), "shift_start": "22:00", "shift_end": "06:00", "department": "front_desk", "status": "published"},
+        {"staff_id": 4, "date": day(1), "shift_start": "08:00", "shift_end": "16:00", "department": "front_desk", "status": "draft"},
+    ])  # fmt: skip
+
+    def at(clock):
+        monkeypatch.setattr(routes_plan, "now", lambda: datetime.fromisoformat(f"{day(0)}T{clock}:00+03:00"))
+        body = manager("GET", "/today").json()
+        return {s["staff_id"]: s["state"] for s in body["on_shift"]}, {d["kind"]: d for d in body["decisions"]}
+
+    assert at("05:00")[0] == {1: "now", 2: "later", 3: "later"}
+    assert at("09:00")[0] == {2: "now", 3: "later"}
+    people, decisions = at("23:00")
+    assert people == {2: "finished", 3: "now"} and decisions["schedule"]["href"] == f"/schedule?week={day(1)}"
+
+
+def test_today_names_approved_prices_that_need_a_check(manager, raw):
+    manager("POST", "/pricing/approve", json={"date": day(2), "room_type": "Standard", "approved_price": 3000})
+    try:
+        assert "price_check" not in {d["kind"] for d in manager("GET", "/today").json()["decisions"]}, "an own price is not a change"
+        res = manager("POST", "/override", json={"date": day(2), "rooms": 119, "reason": "Group"})
+        assert res.status_code == 200, res.text
+        assert {d["kind"]: d["count"] for d in manager("GET", "/today").json()["decisions"]}["price_check"] == 1
+    finally:
+        manager("DELETE", f"/override/{day(2)}")
+        manager("DELETE", f"/pricing/approve/{day(2)}/Standard")
+
+
+def test_an_answer_that_got_lost_is_not_called_not_saved(app):
+    import httpx
+
+    from gezana_api.db import Db
+    from gezana_api.errors import Problem
+
+    def ask(method, answer):
+        db = Db(httpx.Client(transport=httpx.MockTransport(answer)), "http://db", "k", "t")
+        with pytest.raises(Problem) as e:
+            db._send(method, "feedback")
+        return e.value.unsure, e.value.message
+
+    def lost(request):
+        raise httpx.ReadTimeout("late")
+
+    def closed(request):
+        raise httpx.ConnectError("closed")
+
+    assert ask("POST", lost)[0] and "do not know" in ask("POST", lost)[1]
+    assert not ask("POST", closed)[0] and "Nothing was saved" in ask("POST", closed)[1]
+    assert not ask("GET", lost)[0] and ask("POST", lambda r: httpx.Response(504))[0]
 
 
 def test_system_page_hides_errors(owner):
@@ -441,6 +535,8 @@ def test_long_text_in_pdf_and_strange_csv_cells(manager, raw):
 def test_deleted_room_type_does_not_change_revenue(manager, raw):
     q = f"/revenue?start_date={day(12)}&end_date={day(12)}"
     manager("POST", "/pricing/approve", json={"date": day(12), "room_type": "Standard", "approved_price": 3000})
+    assert manager("GET", q).json()["forecast"]["days_without_price"] == 1, "one of two room types is not a price for the whole house"
+    manager("POST", "/pricing/approve", json={"date": day(12), "room_type": "Lake view", "approved_price": 3000})
     raw.insert("pricing_approvals", {"date": day(12), "room_type": "Tent", "approved_price": 100000})
     assert manager("GET", q).json()["forecast"]["average_rate"] == 3000
     raw.delete("pricing_approvals", [("date", f"eq.{day(12)}")])

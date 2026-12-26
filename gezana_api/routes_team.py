@@ -11,7 +11,7 @@ from .dates import DateRange, check_range, days_between, today
 from .db import Db, between
 from .errors import Problem
 from .forecasting import NO_RULES, forecast_days, missing_setup, staffing_days, staffing_rules
-from .planning import Person, department_name, plan_shifts, shift_name
+from .planning import Person, department_name, many, plan_shifts, shift_name
 from .schemas import RangeBody, ShiftBody, ShiftPatch, StaffBody, StaffingOverrideBody, StaffPatch
 from .settings_store import MISSING_ROOMS, load_resort
 
@@ -28,7 +28,10 @@ SHIFT = "id,staff_id,department,date,shift_start,shift_end,status,source"
 def list_staff(request: Request, user: Lead, include_inactive: bool = False):
     rows = user.db.select("staff", STAFF, None if include_inactive else [("is_active", "eq.true")], order="name,staff_id")
     # Service key: only the owner may read all accounts, but a manager may know if a person can log in.
-    linked = {r["staff_id"] for r in request.app.state.service.select("app_users", "staff_id", [("staff_id", "not.is.null"), ("is_active", "eq.true")], order="staff_id")}
+    linked = {
+        r["staff_id"]
+        for r in request.app.state.service.select("app_users", "staff_id", [("staff_id", "not.is.null"), ("is_active", "eq.true")], order="staff_id")
+    }
     return {"staff": [{**r, "has_account": r["staff_id"] in linked} for r in rows]}
 
 
@@ -78,9 +81,24 @@ def staffing_override(body: StaffingOverrideBody, request: Request, user: Lead):
     part = next((p for d in days for p in d["departments"] if p["department"] == body.department), None)
     if part is None:
         raise Problem("invalid", "Please check the marked fields.", {"department": "There is no forecast need for this department and day."})
-    user.db.rpc("set_staff_override", {"p_date": body.date.isoformat(), "p_department": body.department, "p_recommended": part["recommended"], "p_approved": body.approved_count, "p_reason": body.reason})
+    user.db.rpc(
+        "set_staff_override",
+        {
+            "p_date": body.date.isoformat(),
+            "p_department": body.department,
+            "p_recommended": part["recommended"],
+            "p_approved": body.approved_count,
+            "p_reason": body.reason,
+        },
+    )
     notifier = request.app.state.notifier
-    notifier.send(notifier.leads(), "override_confirmation", "Staffing changed", f"{user.full_name or user.email} set {department_name(body.department)} on {body.date} to {body.approved_count} people.", "/schedule")
+    notifier.send(
+        notifier.leads(),
+        "override_confirmation",
+        "Staffing changed",
+        f"{user.full_name or user.email} set {department_name(body.department)} on {body.date} to {body.approved_count} people.",
+        "/schedule",
+    )
     return {"ok": True}
 
 
@@ -95,20 +113,32 @@ def remove_staffing_override(day: date, department: str, user: Lead):
 
 
 def _shift(row: dict[str, Any], names: dict[int, str], active: bool = True) -> dict[str, Any]:
-    return {**{k: row[k] for k in SHIFT.split(",")}, "staff_active": active, "shift_start": row["shift_start"][:5], "shift_end": row["shift_end"][:5], "staff_name": names.get(row["staff_id"], "Unknown")}
+    return {
+        **{k: row[k] for k in SHIFT.split(",")},
+        "staff_active": active,
+        "shift_start": row["shift_start"][:5],
+        "shift_end": row["shift_end"][:5],
+        "staff_name": names.get(row["staff_id"], "Unknown"),
+    }
 
 
 def load_shifts(db: Db, start: date, end: date) -> tuple[list[dict[str, Any]], dict[int, str]]:
     staff = db.select("staff", "staff_id,name,is_active", order="staff_id")
     names, active = {s["staff_id"]: s["name"] for s in staff}, {s["staff_id"] for s in staff if s["is_active"]}
-    return [_shift(r, names, r["staff_id"] in active) for r in db.select("staff_schedule", SHIFT, between("date", start, end), order="date,shift_start,id")], names
+    return [
+        _shift(r, names, r["staff_id"] in active) for r in db.select("staff_schedule", SHIFT, between("date", start, end), order="date,shift_start,id")
+    ], names
 
 
 def coverage(need: list[dict[str, Any]], shifts: list[dict[str, Any]], start: date, end: date) -> list[dict[str, Any]]:
     wanted = {(d["date"], p["department"]): p["needed"] for d in need for p in d["departments"]}
     assigned = Counter((s["date"], s["department"]) for s in shifts if s["staff_active"])
     depts = sorted({k[1] for k in wanted} | {k[1] for k in assigned if k[1]})
-    return [{"date": d.isoformat(), "department": dep, "needed": wanted.get((d.isoformat(), dep)), "assigned": assigned[(d.isoformat(), dep)]} for d in days_between(start, end) for dep in depts]
+    return [
+        {"date": d.isoformat(), "department": dep, "needed": wanted.get((d.isoformat(), dep)), "assigned": assigned[(d.isoformat(), dep)]}
+        for d in days_between(start, end)
+        for dep in depts
+    ]
 
 
 def _warnings(db: Db, start: date, end: date) -> dict[int, list[str]]:
@@ -142,8 +172,14 @@ def schedule(request: Request, span: DateRange, user: Lead):
 
 def _people(db: Db, start: date, end: date, skip: set[int] | None = None) -> tuple[dict[int, Person], list[dict[str, Any]]]:
     """Active staff with the shifts they already have, one week on each side, so rest and hours are right across weeks."""
-    people = {r["staff_id"]: Person.from_row(r) for r in db.select("staff", "staff_id,department,role,availability", [("is_active", "eq.true")], order="staff_id")}
-    rows = [r for r in db.select("staff_schedule", SHIFT, between("date", start - timedelta(days=7), end + timedelta(days=7)), order="date,id") if r["id"] not in (skip or set())]
+    people = {
+        r["staff_id"]: Person.from_row(r) for r in db.select("staff", "staff_id,department,role,availability", [("is_active", "eq.true")], order="staff_id")
+    }
+    rows = [
+        r
+        for r in db.select("staff_schedule", SHIFT, between("date", start - timedelta(days=7), end + timedelta(days=7)), order="date,id")
+        if r["id"] not in (skip or set())
+    ]
     for r in rows:
         if r["staff_id"] in people:
             people[r["staff_id"]].book(date.fromisoformat(r["date"]), r["shift_start"][:5], r["shift_end"][:5])
@@ -162,7 +198,10 @@ def generate(body: RangeBody, request: Request, user: Lead):
         raise Problem("needs_setup", MISSING_ROOMS["message"])
     if len(need_days) != (end - start).days + 1:
         raise Problem("no_model", "There is no forecast for these days yet, so the need is not known.")
-    replaced = {r["id"] for r in user.db.select("staff_schedule", "id", [*between("date", start, end), ("status", "eq.draft"), ("source", "in.(generated,legacy)")], order="id")}
+    replaced = {
+        r["id"]
+        for r in user.db.select("staff_schedule", "id", [*between("date", start, end), ("status", "eq.draft"), ("source", "in.(generated,legacy)")], order="id")
+    }
     people, rows = _people(user.db, start, end, skip=replaced)
     kept = [r for r in rows if start.isoformat() <= r["date"] <= end.isoformat()]
     filled = Counter((date.fromisoformat(r["date"]), r["department"], shift_name(r["shift_start"])) for r in kept if r["staff_id"] in people)
@@ -170,7 +209,10 @@ def generate(body: RangeBody, request: Request, user: Lead):
              and any(x["department"] == r["department"] and x["required_role"] and x["required_role"].lower() == (people[r["staff_id"]].role or "").lower() for x in rules)}  # fmt: skip
     need = {(date.fromisoformat(d["date"]), p["department"]): p["needed"] for d in need_days for p in d["departments"]}
     shifts, unfilled = plan_shifts(need, people.values(), {r["department"]: r["required_role"] for r in rules}, filled, roles)
-    created = user.db.rpc("replace_draft_schedule", {"p_start": start.isoformat(), "p_end": end.isoformat(), "p_shifts": shifts, "p_unfilled": sum(g["missing"] for g in unfilled)})
+    created = user.db.rpc(
+        "replace_draft_schedule",
+        {"p_start": start.isoformat(), "p_end": end.isoformat(), "p_shifts": shifts, "p_unfilled": sum(g["missing"] for g in unfilled)},
+    )
     return {"created": created, "kept": len(kept), "unfilled": unfilled}
 
 
@@ -181,18 +223,30 @@ def publish(body: RangeBody, request: Request, user: Lead):
     mailer, notifier = request.app.state.mailer, request.app.state.notifier
     if not staff_ids:
         raise Problem("conflict", "There are no draft shifts to publish.")
-    text = f"Your shifts from {start} to {end} are ready."
+    text = f"Your shifts from {start} to {end} are ready." if start != end else f"Your shifts for {start} are ready."
     people = {p["user_id"]: p for p in notifier.leads()} | {p["user_id"]: p for p in notifier.for_staff(staff_ids)}
     linked = notifier.for_staff(staff_ids)
     notifier.send(linked, "schedule_published", "New shifts", text, "/my-shifts")
     linked_ids = {p["user_id"] for p in linked}
-    notifier.send([p for u, p in people.items() if u not in linked_ids], "schedule_published", "Schedule published", f"{len(staff_ids)} shifts from {start} to {end} are published.", "/schedule")
+    notifier.send(
+        [p for u, p in people.items() if u not in linked_ids],
+        "schedule_published",
+        "Schedule published",
+        f"{many(len(staff_ids), 'shift is', 'shifts are')} published, from {start} to {end}."
+        if start != end
+        else f"{many(len(staff_ids), 'shift is', 'shifts are')} published for {start}.",
+        "/schedule",
+    )
     sent = failed = 0
     if mailer.enabled:
         ids = ",".join(str(i) for i in sorted(set(staff_ids)))
         to = [r["email"] for r in user.db.select("staff", "staff_id,email", [("staff_id", f"in.({ids})"), ("email", "not.is.null")], order="staff_id")]
         sent, failed = mailer.send(to, "Your shifts are ready", f"{text}\n\nSee them here: {request.app.state.cfg.site_url}/my-shifts")
-    message = "Published. Emails are not set up." if not mailer.enabled else f"Published. Emails sent: {sent}." + (f" Emails that failed: {failed}." if failed else "")
+    message = (
+        "Published. Emails are not set up."
+        if not mailer.enabled
+        else f"Published. Emails sent: {sent}." + (f" Emails that failed: {failed}." if failed else "")
+    )
     return {"published": len(staff_ids), "message": message, "email": {"enabled": mailer.enabled, "sent": sent, "failed": failed}}
 
 
@@ -225,7 +279,9 @@ def add_shift(body: ShiftBody, user: Lead):
 
 def _tell(request: Request, staff_ids: set[int], *days: str) -> None:
     notifier = request.app.state.notifier
-    notifier.send(notifier.for_staff(staff_ids), "schedule_published", "A shift changed", f"Your shifts on {' and '.join(days)} changed. Please check them.", "/my-shifts")
+    notifier.send(
+        notifier.for_staff(staff_ids), "schedule_published", "A shift changed", f"Your shifts on {' and '.join(days)} changed. Please check them.", "/my-shifts"
+    )
 
 
 @router.put("/schedule/shifts/{shift_id}")
@@ -233,7 +289,13 @@ def change_shift(shift_id: int, body: ShiftPatch, request: Request, user: Lead):
     old = user.db.first("staff_schedule", SHIFT, [("id", f"eq.{shift_id}")])
     if not old:
         raise Problem("not_found", "This shift does not exist.")
-    new = {"staff_id": old["staff_id"], "date": old["date"], "shift_start": old["shift_start"][:5], "shift_end": old["shift_end"][:5], "department": old["department"]}
+    new = {
+        "staff_id": old["staff_id"],
+        "date": old["date"],
+        "shift_start": old["shift_start"][:5],
+        "shift_end": old["shift_end"][:5],
+        "department": old["department"],
+    }
     patch = body.model_dump(mode="json", exclude_none=True)
     if patch.get("staff_id", old["staff_id"]) != old["staff_id"] and "department" not in patch:
         new["department"] = None  # use the new person's department
@@ -259,4 +321,15 @@ def my_shifts(span: DateRange, user: Annotated[User, Depends(EVERYONE)]):
         return {"linked": False, "shifts": []}
     rows = user.db.select("staff_schedule", "id,date,shift_start,shift_end,department,published_at,updated_at",
                           [*between("date", *span), ("staff_id", f"eq.{user.staff_id}"), ("status", "eq.published")], order="date,shift_start,id")  # fmt: skip
-    return {"linked": True, "shifts": [{**{k: v for k, v in r.items() if k != "updated_at"}, "changed_at": r["updated_at"] if (r["updated_at"] or "") > (r["published_at"] or "") else None, "shift_start": r["shift_start"][:5], "shift_end": r["shift_end"][:5]} for r in rows]}
+    return {
+        "linked": True,
+        "shifts": [
+            {
+                **{k: v for k, v in r.items() if k != "updated_at"},
+                "changed_at": r["updated_at"] if (r["updated_at"] or "") > (r["published_at"] or "") else None,
+                "shift_start": r["shift_start"][:5],
+                "shift_end": r["shift_end"][:5],
+            }
+            for r in rows
+        ],
+    }

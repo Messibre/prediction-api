@@ -19,6 +19,10 @@ MAX_DAYS_IN_A_ROW = 6
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
+def many(count: int, word: str, plural: str | None = None) -> str:
+    return f"{count} {word if count == 1 else plural or word + 's'}"
+
+
 def staff_needed(rooms: float, rule: dict[str, Any]) -> int:
     need = max(int(rule["min_staff"]), ceil(round(rooms, 2) / float(rule["guest_ratio"])) if rooms > 0 else 0)
     return min(need, int(rule["max_staff"])) if rule.get("max_staff") is not None else need

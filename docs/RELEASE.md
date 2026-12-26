@@ -34,7 +34,8 @@ Guesses to check: see `docs/SCHEMA_GUESSES.md`.
 - Authentication > Providers > Email: on. **Allow new users to sign up: off.** Minimum password length: 10.
 - URL configuration: Site URL = your website.
 - Email templates > Reset password: the link must be `{{ .SiteURL }}/reset-password?token={{ .TokenHash }}`.
-  Supabase's own mail service is limited. Until you add your own SMTP there, the owner can make a reset link in **People and access**.
+- JWT settings: access token expiry 900 seconds. A copied login token keeps working until it expires, also after logging out.
+  About emails: Supabase's own mail service is limited. Until you add your own SMTP there, the owner can make a reset link in **People and access**.
 
 ## 4. Migrations
 

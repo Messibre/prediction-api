@@ -17,6 +17,14 @@ Row = dict[str, Any]
 Filters = list[tuple[str, str]]
 
 
+def _down(method: str, sent: bool) -> Problem:
+    if method == "GET":
+        return Problem("service_down", "The database is not answering. Please try again.")
+    if sent:  # the change left, but no answer came back
+        return Problem("service_down", "The database did not answer. We do not know if this was saved. Check before you try again.", unsure=True)
+    return Problem("service_down", "The database is not answering. Nothing was saved. Please try again.")
+
+
 class Db:
     def __init__(self, http: httpx.Client, base_url: str, api_key: str, token: str):
         self._http = http
@@ -31,7 +39,7 @@ class Db:
             res = self._http.request(method, f"{self._url}/{path}", params=tuple(params or ()), json=body, headers=headers)
         except httpx.HTTPError as exc:
             log.error("Database not reachable: %s", type(exc).__name__)
-            raise Problem("service_down", "The database is not answering. Nothing was saved. Please try again.") from exc
+            raise _down(method, sent=not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))) from exc
         if res.status_code < 400:
             return res
         try:
@@ -48,7 +56,7 @@ class Db:
         if code in ("23514", "23503", "23502", "22P02", "22003", "22007", "22008", "22P05", "22021"):
             raise Problem("invalid", "Some values are not allowed.")
         if res.status_code >= 500:
-            raise Problem("service_down", "The database is not answering. Nothing was saved. Please try again.")
+            raise _down(method, sent=res.status_code in (502, 504))
         raise Problem("server_error", "Something went wrong on the server. Nothing was saved.")
 
     def select(self, table: str, cols: str, filters: Filters | None = None, *, order: str, limit: int | None = None, offset: int = 0) -> list[Row]:

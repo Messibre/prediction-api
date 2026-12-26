@@ -14,6 +14,7 @@ This file is the agreement between the API (`prediction-api`), the website (`kur
   `fields` is only there for `422`. Raw database or Python errors are never returned.
   Codes: `not_logged_in` 401, `no_access` 403, `not_found` 404, `invalid` 422, `conflict` 409, `too_many_requests` 429,
   `needs_setup` 409, `no_model` 503, `service_down` 503, `server_error` 500.
+  `"unsure": true` means: the change was sent, but no answer came back. It may be saved. Never call that "not saved".
 - **Cache.** Every answer has `Cache-Control: no-store`.
 - **Missing numbers are `null`, never 0.** The website shows "Not set" or "Not enough data yet".
 - Departments: `housekeeping`, `front_desk`, `f_and_b`, `maintenance` (owner may add more). Never `f_b`.
@@ -107,7 +108,7 @@ type Rule = { room_type, base_rate, low_demand_multiplier, medium_demand_multipl
 // GET /revenue    (never mixes actual and forecast; each day also has set_by_manager: boolean)
 { start_date, end_date, today, currency, total_rooms, missing: Missing,
   actual:   { days: number, revenue: number|null, rooms_sold: number|null, average_rate: number|null, occupancy_pct: number|null, revpar: number|null, days_without_rate: number },
-  forecast: { days: number, revenue: number|null, rooms: number|null, average_rate: number|null, occupancy_pct: number|null, days_without_price: number }, // days after the last actual, from today on
+  forecast: { days: number, revenue: number|null, rooms: number|null, average_rate: number|null, occupancy_pct: number|null, days_without_price: number }, // a day has a price only when every active room type is approved; // days after the last actual, from today on
   labour:   { planned_cost: number|null, message: string|null },
   accuracy: { status: 'ok'|'not_enough_data', days: number, needed_days: 14, mae: number|null, wape: number|null, message: string },
   days: { date, kind: 'actual'|'forecast'|'none', rooms: number|null, occupancy_pct: number|null, average_rate: number|null, revenue: number|null,
@@ -174,8 +175,8 @@ type SKey = 'total_rooms'(1-5000) | 'default_currency'('ETB'|'USD'|'EUR') | 'pea
 // GET /today
 { today, missing: Missing,
   occupancy: { rooms, occupancy_pct, source, demand, lower, upper, week: ForecastDay[7] } | null,
-  decisions: { kind:'prices'|'schedule'|'unfilled'|'actuals'|'feedback', count: number, title: string, detail: string, href: string }[],
-  on_shift: { staff_id, name, department, shift_start, shift_end }[],
+  decisions: { kind:'prices'|'price_check'|'schedule'|'unfilled'|'actuals'|'feedback', count: number, title: string, detail: string, href: string }[],
+  on_shift: { staff_id, name, department, shift_start, shift_end, state: 'now'|'later'|'finished' }[],   // all published shifts of today, and those of last night that still run
   changes: AuditEntry[] (last 8), holiday, events: string[] }
 ```
 

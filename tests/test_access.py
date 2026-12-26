@@ -49,7 +49,18 @@ def test_closed(client, tokens, method, path, roles):
 
 def test_owner_only_list():
     only_owner = {p for _, p, roles in ROUTES if roles == ("owner",)}
-    assert {"/backup", "/settings", "/settings/staffing-rules", "/users", "/users/invite", "/users/{user_id}", "/users/{user_id}/reset-link", "/system", "/model/activate", "/model/rollback"} == only_owner
+    assert {
+        "/backup",
+        "/settings",
+        "/settings/staffing-rules",
+        "/users",
+        "/users/invite",
+        "/users/{user_id}",
+        "/users/{user_id}/reset-link",
+        "/system",
+        "/model/activate",
+        "/model/rollback",
+    } == only_owner
 
 
 @pytest.mark.parametrize("token", [
@@ -78,7 +89,9 @@ def test_reload_needs_its_own_secret(client, tokens):
 
 
 def test_no_sign_up():
-    res = httpx.post(f"{seed.URL}/auth/v1/signup", json={"email": "stranger@example.test", "password": "long-password-1"}, headers={"apikey": ENV["SUPABASE_ANON_KEY"]})
+    res = httpx.post(
+        f"{seed.URL}/auth/v1/signup", json={"email": "stranger@example.test", "password": "long-password-1"}, headers={"apikey": ENV["SUPABASE_ANON_KEY"]}
+    )
     assert res.status_code in (403, 422)
 
 
@@ -148,13 +161,19 @@ def test_manager_cannot_change_roles_or_settings_or_log(tokens, raw):
     assert rest(m, "POST", "resort_settings", json={"setting_key": "x", "setting_value": 1}).status_code == 403
     assert rest(m, "POST", "audit_log", json={"action": "fake"}).status_code == 403
     assert rest(m, "DELETE", "audit_log?id=gt.0").status_code == 403
-    for fn, args in (("activate_model", {"p_version": "demo-1", "p_actor": "x"}), ("use_chat_ticket", {"p_hash": "x"}), ("count_chat_question", {"p_user": str(uuid.uuid4()), "p_day": day(0), "p_user_limit": 1, "p_total_limit": 1})):
+    for fn, args in (
+        ("activate_model", {"p_version": "demo-1", "p_actor": "x"}),
+        ("use_chat_ticket", {"p_hash": "x"}),
+        ("count_chat_question", {"p_user": str(uuid.uuid4()), "p_day": day(0), "p_user_limit": 1, "p_total_limit": 1}),
+    ):
         assert rest(m, "POST", f"rpc/{fn}", json=args).status_code in (401, 403, 404)
 
 
 def test_private_rows_stay_private_in_the_database(tokens, manager, raw):
     ids = {r["email"].split("@")[0]: r["user_id"] for r in raw.select("app_users", "email,user_id", order="email")}
-    shift = raw.insert("staff_schedule", {"staff_id": 1, "date": day(40), "shift_start": "08:00", "shift_end": "16:00", "status": "draft", "source": "manual"})[0]
+    shift = raw.insert("staff_schedule", {"staff_id": 1, "date": day(40), "shift_start": "08:00", "shift_end": "16:00", "status": "draft", "source": "manual"})[
+        0
+    ]
     note = raw.insert("notifications", {"user_id": ids["manager"], "type": "x", "title": "private", "message": "m"})[0]
     talk = raw.insert("chat_history", {"user_id": ids["manager"], "session_id": "s", "role": "user", "content": "private"})[0]
     try:
@@ -188,6 +207,7 @@ def test_two_owners_cannot_lock_everybody_out(tokens, raw):
     raw.update("app_users", {"is_active": False}, [("user_id", f"eq.{main}")])
     try:
         for _ in range(12):
+
             def off(u):
                 rest(forged(sub=u), "PATCH", f"app_users?user_id=eq.{ids[1 - ids.index(u)]}", json={"is_active": False})
 
@@ -204,7 +224,11 @@ def test_two_owners_cannot_lock_everybody_out(tokens, raw):
 def test_email_with_an_old_login_is_not_taken_over(owner):
     email = f"old-{uuid.uuid4().hex[:8]}@example.test"
     key = ENV["SUPABASE_SERVICE_ROLE_KEY"]
-    httpx.post(f"{seed.URL}/auth/v1/admin/users", json={"email": email, "password": "old-password-1", "email_confirm": True}, headers={"apikey": key, "Authorization": f"Bearer {key}"}).raise_for_status()
+    httpx.post(
+        f"{seed.URL}/auth/v1/admin/users",
+        json={"email": email, "password": "old-password-1", "email_confirm": True},
+        headers={"apikey": key, "Authorization": f"Bearer {key}"},
+    ).raise_for_status()
     res = owner("POST", "/users/invite", json={"email": email, "full_name": "Old", "role": "manager"})
     assert res.status_code == 409 and "old login" in res.json()["error"]["message"]
 
@@ -226,7 +250,19 @@ def test_trainer_login_reads_two_tables_only():
 
 def test_trainer_can_register_a_candidate_but_not_make_it_current(raw):
     t = jwt.encode({"role": "trainer", "exp": 4102444800}, seed.SECRET, "HS256")
-    row = {"version": "trainer-test", "hf_repo": "a/b", "hf_revision": "a" * 40, "file_path": "x.json", "sha256": "0" * 64, "trained_at": day(0), "data_from": day(-9), "data_to": day(-1), "row_count": 9, "metrics": {}, "environment": {}}
+    row = {
+        "version": "trainer-test",
+        "hf_repo": "a/b",
+        "hf_revision": "a" * 40,
+        "file_path": "x.json",
+        "sha256": "0" * 64,
+        "trained_at": day(0),
+        "data_from": day(-9),
+        "data_to": day(-1),
+        "row_count": 9,
+        "metrics": {},
+        "environment": {},
+    }
     try:
         assert rest(t, "POST", "model_versions", json=row | {"status": "current"}).status_code in (401, 403)
         assert rest(t, "POST", "model_versions", json=row).status_code == 201
@@ -245,7 +281,9 @@ def test_invite_role_change_and_switch_off(client, owner, raw):
     token = made.json()["invite_link"].split("token=")[1]
     auth = {"apikey": ENV["SUPABASE_ANON_KEY"]}
     session = httpx.post(f"{seed.URL}/auth/v1/verify", json={"type": "invite", "token_hash": token}, headers=auth).json()
-    httpx.put(f"{seed.URL}/auth/v1/user", json={"password": "a-new-password-1"}, headers=auth | {"Authorization": f"Bearer {session['access_token']}"}).raise_for_status()
+    httpx.put(
+        f"{seed.URL}/auth/v1/user", json={"password": "a-new-password-1"}, headers=auth | {"Authorization": f"Bearer {session['access_token']}"}
+    ).raise_for_status()
     person = As(client, login(email, "a-new-password-1"))
     assert person("GET", "/today").status_code == 200
     assert httpx.post(f"{seed.URL}/auth/v1/verify", json={"type": "invite", "token_hash": token}, headers=auth).status_code >= 400  # one use
@@ -294,9 +332,37 @@ def test_strangers_cannot_use_up_the_limit_of_real_people(app, tokens):
     assert c.get("/me", headers={"CF-Connecting-IP": "9.9.9.9"}).status_code == 401
 
 
+def test_people_are_counted_as_themselves_with_signing_keys(app):
+    """With public keys, a valid token the server never saw must not share the limit of junk requests."""
+    import dataclasses
+    import json
+    import time
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from gezana_api.auth import TokenChecker
+
+    key, other = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    checker = TokenChecker(dataclasses.replace(app.state.cfg, jwks_url="http://localhost:1/keys"))
+    jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key())) | {"kid": "k1", "use": "sig", "alg": "ES256"}
+    checker._jwks.fetch_data = lambda: checker._jwks.jwk_set_cache.put({"keys": [jwk]}) or {"keys": [jwk]}
+    checker.load_keys()
+    claims = {"sub": "person", "aud": "authenticated", "role": "authenticated", "exp": time.time() + 60}
+    assert checker.known("Bearer " + jwt.encode(claims, key, "ES256", {"kid": "k1"})) == "person"
+    assert checker.known("Bearer " + jwt.encode(claims, other, "ES256", {"kid": "k1"})) is None
+    assert checker.known("Bearer " + jwt.encode(claims, other, "ES256", {"kid": "k2"})) is None
+    assert checker.known("Bearer " + jwt.encode(claims | {"exp": 1}, key, "ES256", {"kid": "k1"})) is None
+
+
 def test_first_owner_script_refuses_a_second_owner():
     import subprocess
     import sys
 
-    out = subprocess.run([sys.executable, "scripts/create_owner.py", "--email", "second@example.test", "--name", "Second"], env=ENV | {"PATH": ""}, capture_output=True, text=True)
+    out = subprocess.run(
+        [sys.executable, "scripts/create_owner.py", "--email", "second@example.test", "--name", "Second"],
+        env=ENV | {"PATH": ""},
+        capture_output=True,
+        text=True,
+    )
     assert out.returncode != 0 and "already" in out.stdout + out.stderr

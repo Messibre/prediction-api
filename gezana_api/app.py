@@ -24,17 +24,26 @@ log = logging.getLogger("gezana")
 
 def create_app(cfg: Config | None = None, per_address: int = 300) -> FastAPI:
     cfg = cfg or load_config()
-    http = httpx.Client(timeout=httpx.Timeout(20, connect=5), limits=httpx.Limits(max_connections=50, keepalive_expiry=15), transport=httpx.HTTPTransport(retries=1))
+    http = httpx.Client(
+        timeout=httpx.Timeout(20, connect=5), limits=httpx.Limits(max_connections=50, keepalive_expiry=15), transport=httpx.HTTPTransport(retries=1)
+    )
     service = Db(http, cfg.supabase_url, cfg.service_key, cfg.service_key)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # In the background: the liveness check must answer while the model is still loading.
         threading.Thread(target=app.state.daily_job, daemon=True).start()
+        threading.Thread(target=app.state.tokens.load_keys, daemon=True).start()
         yield
         http.close()
 
-    app = FastAPI(title="Gezana Solution API", lifespan=lifespan, docs_url="/docs" if cfg.is_dev else None, redoc_url=None, openapi_url="/openapi.json" if cfg.is_dev else None)
+    app = FastAPI(
+        title="Gezana Solution API",
+        lifespan=lifespan,
+        docs_url="/docs" if cfg.is_dev else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if cfg.is_dev else None,
+    )
     state = app.state
     state.cfg, state.http, state.service, state.tokens = cfg, http, service, TokenChecker(cfg)
     state.models = ModelStore(cfg, service)
@@ -67,12 +76,20 @@ def create_app(cfg: Config | None = None, per_address: int = 300) -> FastAPI:
         for level, kind, word in (("high", "peak_demand_alert", "busy"), ("low", "low_occupancy_alert", "quiet")):
             hits = [d["date"] for d in days if d["demand"] == level]
             if hits:
-                state.notifier.send(state.notifier.leads(), kind, f"{len(hits)} very {word} days in the next 2 weeks", "Days: " + ", ".join(hits[:14]), "/forecast")
+                state.notifier.send(
+                    state.notifier.leads(), kind, f"{len(hits)} very {word} days in the next 2 weeks", "Days: " + ", ".join(hits[:14]), "/forecast"
+                )
 
     state.daily_job = daily_job
 
     install_error_handlers(app)
-    app.add_middleware(CORSMiddleware, allow_origins=list(cfg.allowed_origins), allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"], allow_credentials=False)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(cfg.allowed_origins),
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+        allow_credentials=False,
+    )
     app.add_middleware(Guard, who=state.tokens.known, address_header=cfg.address_header, per_address=per_address, dev=cfg.is_dev)
 
     @app.get("/health")

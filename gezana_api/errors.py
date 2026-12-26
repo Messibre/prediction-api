@@ -16,22 +16,25 @@ STATUS = {
 
 
 class Problem(Exception):
-    def __init__(self, code: str, message: str, fields: dict[str, str] | None = None):
+    def __init__(self, code: str, message: str, fields: dict[str, str] | None = None, unsure: bool = False):
         super().__init__(message)
         self.code, self.message, self.fields = code, message, fields
+        self.unsure = unsure  # the change may have been saved, but no answer came back
 
 
-def problem_response(code: str, message: str, fields: dict[str, str] | None = None, status: int | None = None) -> JSONResponse:
+def problem_response(code: str, message: str, fields: dict[str, str] | None = None, status: int | None = None, unsure: bool = False) -> JSONResponse:
     error: dict = {"code": code, "message": message}
     if fields:
         error["fields"] = fields
+    if unsure:
+        error["unsure"] = True
     return JSONResponse({"error": error}, status_code=status or STATUS[code], headers={"Cache-Control": "no-store"})
 
 
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Problem)
     async def on_problem(_: Request, exc: Problem):
-        return problem_response(exc.code, exc.message, exc.fields)
+        return problem_response(exc.code, exc.message, exc.fields, unsure=exc.unsure)
 
     @app.exception_handler(RequestValidationError)
     async def on_invalid(_: Request, exc: RequestValidationError):

@@ -1,8 +1,9 @@
 """Who is calling, and what may they do. Every route must use `allow(...)`."""
 
-import hashlib
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import jwt
 from fastapi import FastAPI, Request
@@ -12,6 +13,7 @@ from .config import Config
 from .db import Db
 from .errors import Problem
 
+log = logging.getLogger("gezana.auth")
 OWNER, MANAGER, STAFF = "owner", "manager", "staff"
 PUBLIC_ROUTES = {("GET", "/health"), ("POST", "/model/reload")}  # /model/reload has its own secret
 
@@ -30,7 +32,7 @@ class TokenChecker:
     def __init__(self, cfg: Config):
         self._secret = cfg.jwt_secret
         self._jwks = jwt.PyJWKClient(cfg.jwks_url, cache_keys=True, timeout=10) if cfg.jwks_url else None
-        self._seen: dict[str, str] = {}
+        self._keys: dict[str, Any] = {}  # public keys that were used before, to count requests without asking the network
 
     def known(self, authorization: str) -> str | None:
         """The person behind a header, without asking the network. For counting requests only, never for access."""
@@ -40,35 +42,41 @@ class TokenChecker:
         try:
             if jwt.get_unverified_header(token).get("alg") == "HS256" and self._secret:
                 return self.user_id(token)
-            return self._seen.get(hashlib.sha256(token.encode()).hexdigest())
+            key = self._keys.get(str(jwt.get_unverified_header(token).get("kid")))
+            return self._person(token, key, ["ES256", "RS256"]) if key else None
         except (Problem, jwt.PyJWTError):
             return None
 
-    def user_id(self, token: str) -> str:
-        user = self._check(token)
-        self._seen[hashlib.sha256(token.encode()).hexdigest()] = user
-        if len(self._seen) > 5000:
-            self._seen.pop(next(iter(self._seen)), None)
-        return user
+    def load_keys(self) -> None:
+        """At start, so the first request of a person is already counted as theirs. Without an answer it happens later."""
+        if self._jwks:
+            try:
+                self._keys = {str(k.key_id): k.key for k in self._jwks.get_signing_keys()}
+            except jwt.PyJWTError:
+                log.warning("The keys of the login service could not be loaded yet")
 
-    def _check(self, token: str) -> str:
+    @staticmethod
+    def _person(token: str, key: Any, algs: list[str]) -> str:
+        claims = jwt.decode(token, key, algorithms=algs, audience="authenticated", options={"require": ["exp", "sub", "aud"]}, leeway=5)
+        if claims.get("role") != "authenticated":
+            raise jwt.InvalidTokenError("not a login token")
+        return str(claims["sub"])
+
+    def user_id(self, token: str) -> str:
         try:
             alg = jwt.get_unverified_header(token).get("alg")
             # The key type decides which algorithms are allowed, so a token cannot choose a weaker check.
             if alg == "HS256" and self._secret:
-                key, algs = self._secret, ["HS256"]
-            elif alg in ("ES256", "RS256") and self._jwks:
-                key, algs = self._jwks.get_signing_key_from_jwt(token).key, [alg]
-            else:
-                raise jwt.InvalidTokenError("algorithm not allowed")
-            claims = jwt.decode(token, key, algorithms=algs, audience="authenticated", options={"require": ["exp", "sub", "aud"]}, leeway=5)
+                return self._person(token, self._secret, ["HS256"])
+            if alg in ("ES256", "RS256") and self._jwks:
+                found = self._jwks.get_signing_key_from_jwt(token)
+                self._keys[str(found.key_id)] = found.key
+                return self._person(token, found.key, [alg])
+            raise jwt.InvalidTokenError("algorithm not allowed")
         except jwt.PyJWKClientConnectionError as exc:
             raise Problem("service_down", "The login service is not answering. Please try again.") from exc
         except jwt.PyJWTError as exc:
             raise Problem("not_logged_in", "Please log in again.") from exc
-        if claims.get("role") != "authenticated":
-            raise Problem("not_logged_in", "Please log in again.")
-        return str(claims["sub"])
 
 
 def current_user(request: Request) -> User:

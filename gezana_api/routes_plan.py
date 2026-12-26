@@ -12,7 +12,7 @@ from .db import Db, between
 from .errors import Problem
 from .forecasting import NO_PRICES, forecast_days, missing_setup, one, staffing_days, staffing_rules
 from .holidays import holiday_on, holidays_between
-from .planning import hours, suggest_price
+from .planning import hours, many, suggest_price
 from .routes_team import coverage, load_shifts
 from .schemas import EventBody, OccupancyBody, OverrideBody, PriceBody, RuleBody
 from .settings_store import Resort, load_resort
@@ -21,10 +21,6 @@ router = APIRouter()
 Lead = Annotated[User, Depends(LEADS)]
 Days = Annotated[int, Query(ge=1, le=365)]
 NEEDED_DAYS = 14
-
-
-def many(count: int, word: str, plural: str | None = None) -> str:
-    return f"{count} {word if count == 1 else plural or word + 's'}"
 
 
 @router.get("/me")
@@ -63,7 +59,13 @@ def set_override(body: OverrideBody, request: Request, user: Lead):
         raise Problem("invalid", "Please check the marked fields.", {"date": "This day is too far away."})
     user.db.rpc("set_forecast_override", {"p_date": body.date.isoformat(), "p_rooms": body.rooms, "p_original": round(point.rooms, 2), "p_reason": body.reason})
     notifier = request.app.state.notifier
-    notifier.send(notifier.leads(), "override_confirmation", "Forecast changed", f"{user.full_name or user.email} set {body.date} to {body.rooms:g} rooms. Reason: {body.reason}", "/forecast")
+    notifier.send(
+        notifier.leads(),
+        "override_confirmation",
+        "Forecast changed",
+        f"{user.full_name or user.email} set {body.date} to {body.rooms:g} rooms. Reason: {body.reason}",
+        "/forecast",
+    )
     return {"ok": True}
 
 
@@ -75,7 +77,11 @@ def remove_override(day: date, user: Lead):
 
 
 def _rules(db: Db) -> list[dict[str, Any]]:
-    return db.select("pricing_rules", "room_type,base_rate,low_demand_multiplier,medium_demand_multiplier,high_demand_multiplier,weekend_multiplier,holiday_multiplier,is_active", order="room_type")
+    return db.select(
+        "pricing_rules",
+        "room_type,base_rate,low_demand_multiplier,medium_demand_multiplier,high_demand_multiplier,weekend_multiplier,holiday_multiplier,is_active",
+        order="room_type",
+    )
 
 
 def _special(day: dict[str, Any]) -> str | None:
@@ -87,7 +93,15 @@ def _special(day: dict[str, Any]) -> str | None:
 def price_rows(db: Db, resort: Resort, days: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not days:
         return []
-    approved = {(r["date"], r["room_type"]): r for r in db.select("pricing_approvals", "date,room_type,approved_price,suggested_price,note,approved_by,updated_at,created_at", between("date", days[0]["date"], days[-1]["date"]), order="date,room_type")}
+    approved = {
+        (r["date"], r["room_type"]): r
+        for r in db.select(
+            "pricing_approvals",
+            "date,room_type,approved_price,suggested_price,note,approved_by,updated_at,created_at",
+            between("date", days[0]["date"], days[-1]["date"]),
+            order="date,room_type",
+        )
+    }
     rules, out = [r for r in _rules(db) if r["is_active"]], []
     for d in days:
         for rule in rules:
@@ -117,8 +131,20 @@ def approve_price(body: PriceBody, request: Request, user: Lead):
         raise Problem("invalid", "Please check the marked fields.", {"room_type": "This room type does not exist."})
     resort = load_resort(user.db)
     days = forecast_days(user.db, request.app.state.models.current(), resort, body.date, body.date)
-    suggested = suggest_price(rule, resort, days[0]["weekday"], days[0]["occupancy_pct"], days[0]["demand"], _special(days[0]))["suggested_price"] if days else None
-    user.db.upsert("pricing_approvals", {"date": body.date.isoformat(), "room_type": body.room_type, "approved_price": body.approved_price, "suggested_price": suggested, "note": body.note or None}, "date,room_type")
+    suggested = (
+        suggest_price(rule, resort, days[0]["weekday"], days[0]["occupancy_pct"], days[0]["demand"], _special(days[0]))["suggested_price"] if days else None
+    )
+    user.db.upsert(
+        "pricing_approvals",
+        {
+            "date": body.date.isoformat(),
+            "room_type": body.room_type,
+            "approved_price": body.approved_price,
+            "suggested_price": suggested,
+            "note": body.note or None,
+        },
+        "date,room_type",
+    )
     return {"ok": True}
 
 
@@ -151,7 +177,13 @@ def delete_pricing_rule(room_type: str, user: Lead):
 @router.get("/occupancy")
 def occupancy(span: DateRange, user: Lead):
     rows = user.db.select("daily_occupancy", "date,rooms_sold,adr,updated_by,updated_at", between("date", *span), order="date")
-    return {"total_rooms": load_resort(user.db).total_rooms, "days": [{"date": r["date"], "rooms_sold": r["rooms_sold"], "average_rate": r["adr"], "updated_by": r["updated_by"], "updated_at": r["updated_at"]} for r in rows]}
+    return {
+        "total_rooms": load_resort(user.db).total_rooms,
+        "days": [
+            {"date": r["date"], "rooms_sold": r["rooms_sold"], "average_rate": r["adr"], "updated_by": r["updated_by"], "updated_at": r["updated_at"]}
+            for r in rows
+        ],
+    }
 
 
 @router.put("/occupancy")
@@ -171,14 +203,29 @@ def _ratio(top: float, bottom: float, digits: int = 2) -> float | None:
 def revenue(request: Request, span: DateRange, user: Lead):
     start, end = span
     db, resort, loaded, now_day = user.db, load_resort(user.db), request.app.state.models.current(), today()
-    actual = {r["date"]: r for r in db.select("daily_occupancy", "date,rooms_sold,adr", between("date", start, min(end, now_day)), order="date") if r["rooms_sold"] is not None} if start <= now_day else {}
+    actual = (
+        {
+            r["date"]: r
+            for r in db.select("daily_occupancy", "date,rooms_sold,adr", between("date", start, min(end, now_day)), order="date")
+            if r["rooms_sold"] is not None
+        }
+        if start <= now_day
+        else {}
+    )
     ahead = {d["date"]: d for d in forecast_days(db, loaded, resort, start, end)}
     sold_now = {r["room_type"] for r in db.select("pricing_rules", "room_type", [("is_active", "eq.true")], order="room_type")}
     prices = defaultdict(list)
-    for r in db.select("pricing_approvals", "date,room_type,approved_price", between("date", max(start, now_day), end), order="date,room_type") if end >= now_day else []:
+    for r in (
+        db.select("pricing_approvals", "date,room_type,approved_price", between("date", max(start, now_day), end), order="date,room_type")
+        if end >= now_day
+        else []
+    ):
         if r["room_type"] in sold_now:
             prices[r["date"]].append(float(r["approved_price"]))
-    before = {r["target_date"]: r for r in db.select("forecast_before", "target_date,predicted_rooms,made_on", between("target_date", start, end), order="target_date")}
+    before = {
+        r["target_date"]: r
+        for r in db.select("forecast_before", "target_date,predicted_rooms,made_on", between("target_date", start, end), order="target_date")
+    }
 
     days = []
     for day in days_between(start, end):
@@ -192,7 +239,8 @@ def revenue(request: Request, span: DateRange, user: Lead):
             rate = float(actual[iso]["adr"]) if actual[iso]["adr"] is not None else None
         elif iso in ahead:
             row["kind"], row["rooms"], row["set_by_manager"] = "forecast", ahead[iso]["rooms"], ahead[iso]["source"] == "manager"
-            rate = sum(prices[iso]) / len(prices[iso]) if prices[iso] else None
+            # With only some room types approved, the average would be wrong, so the day counts as without a price.
+            rate = sum(prices[iso]) / len(prices[iso]) if prices[iso] and len(prices[iso]) == len(sold_now) else None
         row["occupancy_pct"] = resort.occupancy(row["rooms"])
         if rate is not None:
             row["average_rate"], row["revenue"] = round(rate, 2), round(rate * row["rooms"], 2)
@@ -210,7 +258,11 @@ def revenue(request: Request, span: DateRange, user: Lead):
         }  # fmt: skip
 
     a, f = total("actual"), total("forecast")
-    pairs = [(d["rooms"], float(before[d["date"]]["predicted_rooms"])) for d in days if d["kind"] == "actual" and d["date"] in before and d["date"] < now_day.isoformat()]  # today is not finished
+    pairs = [
+        (d["rooms"], float(before[d["date"]]["predicted_rooms"]))
+        for d in days
+        if d["kind"] == "actual" and d["date"] in before and d["date"] < now_day.isoformat()
+    ]  # today is not finished
     enough = len(pairs) >= NEEDED_DAYS
     errors = [abs(x - y) for x, y in pairs]
     return {
@@ -235,7 +287,7 @@ def _labour(db: Db, start: date, end: date) -> dict[str, Any]:
     pay = {s["staff_id"]: s["hourly_rate"] for s in db.select("staff", "staff_id,hourly_rate", order="staff_id")}
     unknown = {s["staff_id"] for s in shifts if pay.get(s["staff_id"]) is None}
     if unknown:
-        return {"planned_cost": None, "message": f"Enter the hourly pay of {len(unknown)} people to see this cost."}
+        return {"planned_cost": None, "message": f"Enter the hourly pay of {many(len(unknown), 'person', 'people')} to see this cost."}
     cost = sum(hours(date.fromisoformat(s["date"]), s["shift_start"][:5], s["shift_end"][:5]) * float(pay[s["staff_id"]]) for s in shifts)
     return {"planned_cost": round(cost, 2), "message": f"From {len(shifts)} shifts in the schedule, drafts included."}
 
@@ -285,24 +337,73 @@ def today_page(request: Request, tasks: BackgroundTasks, user: Lead):
         if count:
             decisions.append({"kind": kind, "count": count, "title": title, "detail": detail, "href": href})
 
-    waiting = [p for p in price_rows(db, resort, week) if p["suggested_price"] is not None and not p["approved"]]
-    ask("prices", len(waiting), f"{many(len(waiting), 'price')} to approve", f"For the next 7 days, first on {waiting[0]['date'] if waiting else ''}.", "/forecast?tab=prices")
+    prices = [p for p in price_rows(db, resort, week) if p["suggested_price"] is not None]
+    waiting = [p for p in prices if not p["approved"]]
+    changed = [p for p in prices if p["approved"] and p["suggested_price"] not in (p["approved"]["price"], p["approved"]["suggested_price"])]
+    ask(
+        "prices",
+        len(waiting),
+        f"{many(len(waiting), 'price')} to approve",
+        f"For the next 7 days, first on {waiting[0]['date'] if waiting else ''}.",
+        "/forecast?tab=prices",
+    )
+    ask(
+        "price_check",
+        len(changed),
+        f"{many(len(changed), 'approved price')} to check",
+        f"The suggestion changed after the approval, first on {changed[0]['date'] if changed else ''}.",
+        "/forecast?tab=prices",
+    )
     drafts = [s for s in ahead if s["status"] == "draft"]
-    ask("schedule", len(drafts), f"{many(len(drafts), 'shift is', 'shifts are')} not published", "Staff cannot see draft shifts.", "/schedule")
-    gap = sum(max(0, c["needed"] - c["assigned"]) for c in cover if c["needed"] is not None)
-    ask("unfilled", gap, f"{many(gap, 'shift')} without a person", "In the next 7 days, compared with the forecast need.", "/schedule")
-    known = {r["date"] for r in db.select("daily_occupancy", "date", [*between("date", day - timedelta(days=7), day - timedelta(days=1)), ("rooms_sold", "not.is.null")], order="date")}
-    ask("actuals", 7 - len(known), f"Enter rooms sold for {many(7 - len(known), 'day')}", "Real numbers from the last 7 days are missing. The forecast learns from them.", "/revenue")
+    ask(
+        "schedule",
+        len(drafts),
+        f"{many(len(drafts), 'shift is', 'shifts are')} not published",
+        "Staff cannot see draft shifts.",
+        f"/schedule?week={drafts[0]['date'] if drafts else ''}",
+    )
+    short = [c for c in cover if c["needed"] is not None and c["needed"] > c["assigned"]]
+    gap = sum(c["needed"] - c["assigned"] for c in short)
+    ask(
+        "unfilled",
+        gap,
+        f"{many(gap, 'shift')} without a person",
+        "In the next 7 days, compared with the forecast need.",
+        f"/schedule?week={min(c['date'] for c in short) if short else ''}",
+    )
+    known = {
+        r["date"]
+        for r in db.select(
+            "daily_occupancy", "date", [*between("date", day - timedelta(days=7), day - timedelta(days=1)), ("rooms_sold", "not.is.null")], order="date"
+        )
+    }
+    ask(
+        "actuals",
+        7 - len(known),
+        f"Enter rooms sold for {many(7 - len(known), 'day')}",
+        "Real numbers from the last 7 days are missing. The forecast learns from them.",
+        "/revenue",
+    )
     bad = db.count("feedback", [("date", f"gte.{day - timedelta(days=7)}"), ("sentiment", "eq.negative")])
     ask("feedback", bad, f"{many(bad, 'negative comment')}", "From guests in the last 7 days.", "/feedback?sentiment=negative")
 
     clock, on = now().strftime("%H:%M"), []
     for s in shifts:
         overnight = s["shift_end"] <= s["shift_start"]
-        started_today = s["date"] == day.isoformat() and s["shift_start"] <= clock and (overnight or clock < s["shift_end"])
+        of_today = s["date"] == day.isoformat()
         from_last_night = s["date"] == (day - timedelta(days=1)).isoformat() and overnight and clock < s["shift_end"]
-        if s["status"] == "published" and (started_today or from_last_night):
-            on.append({"staff_id": s["staff_id"], "name": names.get(s["staff_id"], "Unknown"), "department": s["department"], "shift_start": s["shift_start"], "shift_end": s["shift_end"]})
+        if s["status"] == "published" and (of_today or from_last_night):
+            state = "now" if from_last_night else "later" if clock < s["shift_start"] else "now" if overnight or clock < s["shift_end"] else "finished"
+            on.append(
+                {
+                    "staff_id": s["staff_id"],
+                    "name": names.get(s["staff_id"], "Unknown"),
+                    "department": s["department"],
+                    "shift_start": s["shift_start"],
+                    "shift_end": s["shift_end"],
+                    "state": state,
+                }
+            )
     first = week[0] if week else None
     return {
         "today": day.isoformat(), "missing": missing_setup(resort, loaded, rules),
@@ -313,4 +414,14 @@ def today_page(request: Request, tasks: BackgroundTasks, user: Lead):
 
 def audit_entries(db: Db, filters: list[tuple[str, str]] | None = None, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
     rows = db.select("audit_log", "id,created_at,admin_email,actor_role,action,details", filters, order="id.desc", limit=limit, offset=offset)
-    return [{"id": r["id"], "at": r["created_at"], "actor": r["admin_email"] or "Unknown", "actor_role": r["actor_role"], "action": r["action"], "details": r["details"] or {}} for r in rows]
+    return [
+        {
+            "id": r["id"],
+            "at": r["created_at"],
+            "actor": r["admin_email"] or "Unknown",
+            "actor_role": r["actor_role"],
+            "action": r["action"],
+            "details": r["details"] or {},
+        }
+        for r in rows
+    ]

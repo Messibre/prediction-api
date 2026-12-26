@@ -34,7 +34,9 @@ FEEDBACK = "id,date,guest_name,rating,comment,sentiment,source"
 def log_event(request: Request, user: User, action: str, details: dict[str, Any]) -> None:
     """For actions that change no table (downloads, reset links). Service key: people may never write to the log themselves.
     If the log cannot be written, the action stops."""
-    request.app.state.service.insert_quiet("audit_log", {"admin_email": user.email, "actor_id": user.user_id, "actor_role": user.role, "action": action, "details": details})
+    request.app.state.service.insert_quiet(
+        "audit_log", {"admin_email": user.email, "actor_id": user.user_id, "actor_role": user.role, "action": action, "details": details}
+    )
 
 
 # Promotions ----------------------------------------------------------------------------------------
@@ -86,7 +88,9 @@ def add_feedback(body: FeedbackBody, request: Request, user: Lead):
     row = user.db.insert("feedback", {**body.model_dump(mode="json"), "guest_name": body.guest_name or None})[0]
     if body.sentiment == "negative":
         notifier = request.app.state.notifier
-        notifier.send(notifier.leads(), "feedback_negative", "New negative feedback", f"A guest gave {body.rating} of 5 on {body.date}.", "/feedback?sentiment=negative")
+        notifier.send(
+            notifier.leads(), "feedback_negative", "New negative feedback", f"A guest gave {body.rating} of 5 on {body.date}.", "/feedback?sentiment=negative"
+        )
     return {"id": row["id"]}
 
 
@@ -128,7 +132,12 @@ def delete_notification(notification_id: int, user: Anyone):
 
 @router.get("/notification-preferences")
 def preferences(request: Request, user: Anyone):
-    saved = {r["notification_type"]: r for r in user.db.select("notification_preferences", "notification_type,is_enabled,channel", [("user_id", f"eq.{user.user_id}")], order="notification_type")}
+    saved = {
+        r["notification_type"]: r
+        for r in user.db.select(
+            "notification_preferences", "notification_type,is_enabled,channel", [("user_id", f"eq.{user.user_id}")], order="notification_type"
+        )
+    }
     kinds = ["schedule_published"] if user.role == "staff" else list(TYPES)
     return {"preferences": [{"notification_type": k, "label": TYPES[k], "is_enabled": saved.get(k, {}).get("is_enabled", True), "channel": saved.get(k, {}).get("channel", "in_app")} for k in kinds],
             "email_available": request.app.state.mailer.enabled}  # fmt: skip
@@ -168,9 +177,20 @@ def export(kind: Literal["forecast", "occupancy", "schedule", "feedback", "promo
     start, end = span
     db = user.db
     if kind == "forecast":
-        rows = [{**d, "source": "Set by manager" if d["source"] == "manager" else "Forecast", "events": ", ".join(d["events"]), "holiday": d["holiday"]["name"] if d["holiday"] else None}
+        rows = [{**d, "source": "Set by manager" if d["source"] == "manager" else "Forecast", "demand": {"low": "Quiet", "medium": "Normal", "high": "Busy"}.get(d["demand"]), "events": ", ".join(d["events"]), "holiday": d["holiday"]["name"] if d["holiday"] else None}
                 for d in forecast_days(db, request.app.state.models.need(), load_resort(db), start, end)]  # fmt: skip
-        cols = [("date", "Date"), ("weekday", "Day"), ("rooms", "Rooms expected"), ("lower", "Low"), ("upper", "High"), ("occupancy_pct", "Occupancy %"), ("demand", "Demand"), ("source", "Source"), ("holiday", "Holiday"), ("events", "Events")]
+        cols = [
+            ("date", "Date"),
+            ("weekday", "Day"),
+            ("rooms", "Rooms expected"),
+            ("lower", "Low"),
+            ("upper", "High"),
+            ("occupancy_pct", "Occupancy %"),
+            ("demand", "Demand"),
+            ("source", "Source"),
+            ("holiday", "Holiday"),
+            ("events", "Events"),
+        ]
         title = "Forecast"
     elif kind == "occupancy":
         rows, title = db.select("daily_occupancy", "date,rooms_sold,adr", between("date", start, end), order="date"), "Actual rooms sold"
@@ -185,7 +205,15 @@ def export(kind: Literal["forecast", "occupancy", "schedule", "feedback", "promo
     else:
         # Every promotion that is running on at least one of the chosen days.
         rows, title = db.select("promotions", PROMO, [("start_date", f"lte.{end}"), ("end_date", f"gte.{start}")], order="start_date,id"), "Promotions"
-        cols = [("title", "Title"), ("start_date", "Start"), ("end_date", "End"), ("discount_percent", "Discount %"), ("room_types", "Room types"), ("is_active", "Active"), ("description", "Description")]
+        cols = [
+            ("title", "Title"),
+            ("start_date", "Start"),
+            ("end_date", "End"),
+            ("discount_percent", "Discount %"),
+            ("room_types", "Room types"),
+            ("is_active", "Active"),
+            ("description", "Description"),
+        ]
     log_event(request, user, "export.downloaded", {"name": kind, "format": format, "start_date": str(start), "end_date": str(end), "rows": len(rows)})
     body = to_csv(cols, rows) if format == "csv" else to_pdf(f"Gezana Solution: {title}", f"{start} to {end}. Made on {today()}.", cols, rows)
     return Response(body, media_type="text/csv; charset=utf-8" if format == "csv" else "application/pdf",
@@ -211,10 +239,30 @@ SUGGESTED = [("housekeeping", 15, 3), ("front_desk", 25, 2), ("f_and_b", 30, 2),
 
 @router.get("/settings/staffing-rules")
 def get_staffing_rules(user: Owner):
-    rows = user.db.select("staffing_rules", "department,guest_ratio,min_staff,max_staff,hourly_rate,rate_confirmed_at,required_role,is_active", order="department")
+    rows = user.db.select(
+        "staffing_rules", "department,guest_ratio,min_staff,max_staff,hourly_rate,rate_confirmed_at,required_role,is_active", order="department"
+    )
     if not rows:
-        return {"saved": False, "rules": [{"department": d, "guest_ratio": r, "min_staff": m, "max_staff": None, "hourly_rate": None, "rate_confirmed": False, "required_role": None, "is_active": True} for d, r, m in SUGGESTED]}
-    return {"saved": True, "rules": [{**{k: v for k, v in r.items() if k != "rate_confirmed_at"}, "rate_confirmed": bool(r["rate_confirmed_at"])} for r in rows]}
+        return {
+            "saved": False,
+            "rules": [
+                {
+                    "department": d,
+                    "guest_ratio": r,
+                    "min_staff": m,
+                    "max_staff": None,
+                    "hourly_rate": None,
+                    "rate_confirmed": False,
+                    "required_role": None,
+                    "is_active": True,
+                }
+                for d, r, m in SUGGESTED
+            ],
+        }
+    return {
+        "saved": True,
+        "rules": [{**{k: v for k, v in r.items() if k != "rate_confirmed_at"}, "rate_confirmed": bool(r["rate_confirmed_at"])} for r in rows],
+    }
 
 
 @router.put("/settings/staffing-rules")
@@ -223,7 +271,11 @@ def save_staffing_rules(body: StaffingRulesBody, user: Owner):
     if len(set(names)) != len(names):
         raise Problem("invalid", "Each department can be in the list only once.")
     stamp = now().isoformat()
-    user.db.upsert("staffing_rules", [{**r.model_dump(exclude={"rate_confirmed"}), "rate_confirmed_at": stamp if r.hourly_rate is not None else None} for r in body.rules], "department")
+    user.db.upsert(
+        "staffing_rules",
+        [{**r.model_dump(exclude={"rate_confirmed"}), "rate_confirmed_at": stamp if r.hourly_rate is not None else None} for r in body.rules],
+        "department",
+    )
     return {"ok": True}
 
 
@@ -234,7 +286,9 @@ def _auth_api(request: Request, method: str, path: str, body: dict[str, Any] | N
     """Supabase Auth admin calls. This is the one job that always needs the service key."""
     cfg = request.app.state.cfg
     try:
-        res = request.app.state.http.request(method, f"{cfg.supabase_url}/auth/v1/admin/{path}", json=body, headers={"apikey": cfg.service_key, "Authorization": f"Bearer {cfg.service_key}"})
+        res = request.app.state.http.request(
+            method, f"{cfg.supabase_url}/auth/v1/admin/{path}", json=body, headers={"apikey": cfg.service_key, "Authorization": f"Bearer {cfg.service_key}"}
+        )
     except httpx.HTTPError as exc:
         raise Problem("service_down", "The login service is not answering. Nothing was saved. Please try again.") from exc
     if res.status_code == 422:
@@ -271,7 +325,10 @@ def invite(body: InviteBody, request: Request, user: Owner):
         made = _auth_api(request, "POST", "generate_link", {"type": "invite", "email": body.email})
     except Problem as exc:
         if exc.code == "conflict":  # giving a role to a login that somebody else may control would be unsafe
-            raise Problem("conflict", "This email has an old login that is not part of this app. Delete it in Supabase under Authentication, Users. Then invite the person again.") from exc
+            raise Problem(
+                "conflict",
+                "This email has an old login that is not part of this app. Delete it in Supabase under Authentication, Users. Then invite the person again.",
+            ) from exc
         raise
     try:
         user.db.insert("app_users", {"user_id": made["id"], "email": body.email, "full_name": body.full_name, "role": body.role, "staff_id": body.staff_id})
@@ -347,7 +404,10 @@ def system(request: Request, user: Owner):
 @router.get("/model")
 def model_info(user: Lead):
     rows = user.db.select("model_versions", INFO, order="trained_at.desc", limit=20)
-    return {"current": next((r for r in rows if r["status"] == "current"), None) or user.db.first("model_versions", INFO, [("status", "eq.current")]), "versions": rows}
+    return {
+        "current": next((r for r in rows if r["status"] == "current"), None) or user.db.first("model_versions", INFO, [("status", "eq.current")]),
+        "versions": rows,
+    }
 
 
 @router.post("/model/activate")
