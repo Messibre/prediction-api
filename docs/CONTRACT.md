@@ -88,6 +88,8 @@ type ModelInfo = { version, trained_at, data_from, data_to, row_count, status:'c
 // POST /override   -> { ok: true }
 { date, rooms: number (0..total_rooms), reason: string (1-500) }
 
+//  metrics: wape, baseline_wape and coverage are shares: 0.10 = 10%. mae is rooms. (accuracy.wape in /revenue is already a percent.)
+
 // GET /pricing
 { today, currency, missing: Missing, room_types: string[],
   rows: { date, weekday, occupancy_pct, demand, room_type, suggested_price: number|null, reasons: string[],
