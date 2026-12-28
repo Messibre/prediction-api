@@ -1,5 +1,6 @@
 """The migrations on an old, messy database: open rules, duplicates, empty values and mixed department names."""
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -30,17 +31,68 @@ grant all on all tables in schema public to anon, authenticated;
 """
 
 
-@pytest.fixture
-def old_db():
+@contextmanager
+def new_db(name):
     base = f"postgres://postgres:postgres@localhost:{PORT}"
     with psycopg.connect(f"{base}/postgres", autocommit=True) as admin:
-        admin.execute("drop database if exists messy with (force)")
-        admin.execute("create database messy template template0")
-        with psycopg.connect(f"{base}/messy", autocommit=True) as db:
-            run(db, "migrations/0001_baseline.up")
-            db.execute(MESS)
+        admin.execute(f"drop database if exists {name} with (force)")
+        admin.execute(f"create database {name} template template0")
+        with psycopg.connect(f"{base}/{name}", autocommit=True) as db:
             yield db
-        admin.execute("drop database messy with (force)")
+        admin.execute(f"drop database {name} with (force)")
+
+
+@pytest.fixture
+def old_db():
+    with new_db("messy") as db:
+        run(db, "migrations/0001_baseline.up")
+        db.execute(MESS)
+        yield db
+
+
+# The live database as the read-only check of 28 Dec 2026 described it: no events.id, no events.description, no feedback table
+# but a guest_feedback, no unique rules on the two rule tables, and other names for the departments. Rows are invented.
+LIVE = """
+alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+drop table feedback;
+create table guest_feedback(id bigserial primary key, date date, guest_name text, rating int, comment text, sentiment text, source text, created_at timestamptz default now());
+insert into guest_feedback(date,guest_name,rating,comment,sentiment,source) values
+  ('2026-01-01','A',5,'Good','Positive','survey'),('2026-01-02',null,2,'ቀዝቃዛ',null,'Booking site'),('2026-01-02','C',3,null,'mixed',null);
+alter table events drop column id, drop column description;
+insert into events(date,event_name) values ('2026-02-01','Wedding'),('2026-02-01','Wedding'),('2026-02-02','Fair');
+alter table staffing_rules drop constraint staffing_rules_department_key;
+alter table pricing_rules drop constraint pricing_rules_room_type_key;
+insert into staffing_rules(department,guest_ratio,min_staff) values ('Front desk',20,1),('F&B',10,2),('Maintenance',40,1),('Housekeeping',15,3),('Housekeeping',15,3);
+insert into pricing_rules(room_type,base_rate) values ('Standard',3000),('Lake view',4000),('Standard',3000);
+insert into staff(name,department) values ('X','f_b'),('Y','f_b');
+insert into staff_schedule(staff_id,date,shift_start,shift_end,department) values (1,'2026-02-01','08:00','16:00','f_b'),(2,'2026-02-01','08:00','16:00','f_b');
+alter table forecast_overrides add constraint one_a_day unique (date);
+insert into forecast_overrides(date,new_prediction) values ('2026-02-01',40);
+"""
+UP = ("0001_baseline", "0002_accounts_and_columns", "0003_access_and_audit")
+
+
+@pytest.fixture
+def live_db():
+    with new_db("livelike") as db:
+        run(db, "migrations/0001_baseline.up")
+        db.execute("drop schema baseline_undo cascade")
+        db.execute(LIVE)
+        yield db
+
+
+def check(db):
+    return {(r[0], r[1]): r[2] for r in rows(db, (ROOT / "scripts/check_schema.sql").read_text().strip().split(";")[0])}
+
+
+def snapshot(db):
+    """Every table with its columns, rules and rows."""
+    out = {}
+    for (table,) in rows(db, "select tablename from pg_tables where schemaname='public' order by 1"):
+        columns = rows(db, f"select column_name,data_type,is_nullable from information_schema.columns where table_schema='public' and table_name='{table}' order by column_name")
+        rules = rows(db, f"select indexdef from pg_indexes where schemaname='public' and tablename='{table}' order by 1")
+        out[table] = (columns, rules, sorted(str(r[0]) for r in rows(db, f"select to_jsonb(t) from public.{table} t")))
+    return out
 
 
 def run(db, name):
@@ -54,8 +106,8 @@ def rows(db, sql):
 def test_messy_old_database(old_db):
     db = old_db
     report = {(r[0], r[1]) for r in rows(db, (ROOT / "scripts/check_schema.sql").read_text().strip().split(";")[0])}
-    assert ("old rule", "staff: Enable read for all") in report and ("not known", "payroll") in report and ("not known", "open_door()") in report
-    assert ("unique rule", "pricing_approvals (date,room_type)") in report or ("duplicates", "pricing_approvals 2026-01-01 S") in report
+    assert ("3 old rule", "staff: Enable read for all") in report and ("3 not known", "payroll") in report and ("3 not known", "open_door()") in report
+    assert ("3 duplicates", "pricing_approvals 2026-01-01 S") in report
 
     run(db, "migrations/0002_accounts_and_columns.up")
     run(db, "migrations/0003_access_and_audit.up")
@@ -82,3 +134,76 @@ def test_messy_down_gives_the_old_rows_back(old_db):
     db.execute("begin")
     db.execute((ROOT / "migrations/0002_accounts_and_columns.down.sql").read_text().replace("begin;", "", 1))
     assert {t: rows(db, f"select {c} from {t} order by 1") for t, c in tables.items()} == before
+
+
+def test_live_shape_is_reported_and_repaired(live_db):
+    db = live_db
+    report = check(db)
+    assert not [k for k in report if k[0] == "1 STOP"], report
+    fixed = {k[1] for k in report if k[0] == "2 repaired by 0001"}
+    assert fixed >= {"events.id", "events.description", "feedback.id", "feedback.comment", "staffing_rules (department)", "pricing_rules (room_type)"}
+    assert "sentiment text" in report[("3 info", "guest_feedback columns")] and "Rows: 3" in report[("3 info", "guest_feedback columns")]
+    source = rows(db, "select * from guest_feedback order by id")
+
+    run(db, "migrations/0001_baseline.up")
+    assert not [k for k in check(db) if k[0] < "3"], "nothing is left to repair"
+    for role in ("anon", "authenticated"):
+        assert rows(db, f"select has_table_privilege('{role}','feedback','select')") == [(False,)], "guest comments must not be open between two migrations"
+    run(db, "migrations/0001_baseline.up")  # a second run changes nothing
+    for name in UP[1:]:
+        run(db, f"migrations/{name}.up")
+
+    assert rows(db, "select date::text,guest_name,rating,comment,sentiment,source from feedback order by id") == [
+        ("2026-01-01", "A", 5, "Good", "positive", "survey"),
+        ("2026-01-02", None, 2, "ቀዝቃዛ", "negative", "admin"),
+        ("2026-01-02", "C", 3, "", "neutral", "admin"),
+    ]
+    assert rows(db, "select * from guest_feedback order by id") == source
+    assert rows(db, "select has_table_privilege('anon','guest_feedback','select')") == [(False,)]
+    assert rows(db, "select count(distinct id),count(*) from events") == [(3, 3)]
+    assert rows(db, "select department from staffing_rules where is_active order by 1") == [("f_and_b",), ("front_desk",), ("housekeeping",), ("maintenance",)]
+    assert rows(db, "select room_type from pricing_rules order by 1") == [("Lake view",), ("Standard",)]
+    # What the API does: save without duplicates, add an event, and keep the history of a day.
+    db.execute("insert into pricing_rules(room_type,base_rate) values ('Standard',3500) on conflict (room_type) do update set base_rate=excluded.base_rate")
+    db.execute("insert into staffing_rules(department,guest_ratio) values ('f_and_b',12) on conflict (department) do update set guest_ratio=excluded.guest_ratio")
+    assert db.execute("insert into events(date,event_name,description) values ('2026-03-01','New','x') returning id").fetchone()[0] == 4
+    db.execute("update forecast_overrides set is_current=false")
+    db.execute("insert into forecast_overrides(date,new_prediction) values ('2026-02-01',50)")
+
+
+def test_live_shape_comes_back_after_going_down(live_db):
+    before = snapshot(live_db)
+    for name in UP:
+        run(live_db, f"migrations/{name}.up")
+    for name in reversed(UP):
+        # Roles belong to the whole server, and the main test database still uses this one.
+        live_db.execute((ROOT / f"migrations/{name}.down.sql").read_text().replace("drop role trainer;", ""))
+    after = snapshot(live_db)
+    # 0002 says so in its own notes: the email of a message may stay empty.
+    for table in ("notifications", "notification_preferences"):
+        assert after.pop(table)[2] == before.pop(table)[2]
+    assert after == before
+    assert rows(live_db, "select 1 from pg_namespace where nspname in ('private','baseline_undo')") == []
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("insert into pricing_rules(room_type,base_rate) values ('Standard',9999)", 'different values for "Standard"'),
+        ("alter table guest_feedback rename comment to message", "It has: "),
+        ("update guest_feedback set date=null where id=1", "1 rows without a date"),
+        ("update guest_feedback set rating=9 where id=1", "not from 1 to 5"),
+        ("alter table events add column venue text not null default ''; alter table events alter venue drop default", "events.venue must always be filled"),
+        ("delete from events; alter table events add unique (date)", "too strict"),
+    ],
+)
+def test_0001_stops_and_changes_nothing_when_a_person_must_decide(live_db, change, reason):
+    live_db.execute(change)
+    before = snapshot(live_db)
+    if "guest_feedback" not in change:
+        assert [k for k in check(live_db) if k[0] == "1 STOP"], "the check must show the same reason first"
+    with pytest.raises(psycopg.errors.RaiseException, match="Nothing was changed") as error:
+        run(live_db, "migrations/0001_baseline.up")
+    assert reason in str(error.value)
+    live_db.execute("rollback")
+    assert snapshot(live_db) == before

@@ -32,6 +32,6 @@ jobs:
       - name: Migrations go down and up again
         run: |
           DB=postgres://postgres:postgres@localhost:55322/postgres
-          for f in 0003_access_and_audit.down 0002_accounts_and_columns.down 0002_accounts_and_columns.up 0003_access_and_audit.up; do
+          for f in 0003_access_and_audit.down 0002_accounts_and_columns.down 0001_baseline.up 0002_accounts_and_columns.up 0003_access_and_audit.up; do
             psql -q -v ON_ERROR_STOP=1 "$DB" -f "migrations/$f.sql"
           done

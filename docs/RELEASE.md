@@ -18,13 +18,20 @@ Nothing in this file has been run. The owner runs it. Allow about two hours, at 
 
 ## 2. Compare the real tables with the migrations
 
-The table definitions were not in the repositories. `migrations/0001_baseline.up.sql` is a guess made from the code.
+The table definitions were not in the repositories. A first check of the live database (28 Dec 2026) found differences, and `0001` now repairs them:
+
+| Found | What `0001` does |
+|---|---|
+| `events.id` and `events.description` are missing | Adds both. Every old event gets a number |
+| No unique rule on `staffing_rules(department)` and `pricing_rules(room_type)` | Rows that are exactly the same become one, then the rule is added. Different values for one name: it **stops**, you choose |
+| No `feedback` table, but a `guest_feedback` | Makes `feedback` and copies every comment. `guest_feedback` stays as it is, as a backup. `0003` closes it for people |
+
+An empty or unknown mood follows the rating (4-5 positive, 3 neutral, 1-2 negative), and an unknown source becomes "admin". `guest_feedback` keeps the original words.
 
 1. Run `scripts/check_schema.sql` in the Supabase SQL editor. It only reads.
-2. Read every row. **`column`** and **`unique rule`** must be solved first: stop and fix the migration, do not "just try".
-   The other rows tell you what the migrations will do: `old rule` is written down and removed (going back restores it),
-   `not known` is closed for people (check that no other program needs it), `duplicates` keep the newest value,
-   `department` names are changed to the four fixed names or to small letters.
+2. Read every row. `1 STOP` must be solved first. `2 repaired by 0001` needs nothing from you. The `3 ...` rows tell you what will change
+   (`old rule` is written down and removed, `not known` is closed for people, `duplicates` keep the newest value,
+   `department` names become the four fixed names) or are for looking at: `guest_feedback columns`, and old limits that may not fit the new names.
 3. Restore the backup into a local copy, run the three migrations there, and start the API against it. Do this before touching the live database.
 
 Guesses to check: see `docs/SCHEMA_GUESSES.md`.
@@ -39,8 +46,8 @@ Guesses to check: see `docs/SCHEMA_GUESSES.md`.
 
 ## 4. Migrations
 
-Run in this order, each file in full: `0001_baseline.up.sql` (does nothing where tables exist), `0002_accounts_and_columns.up.sql`, `0003_access_and_audit.up.sql`.
-Each one is a single transaction: if it fails, nothing changes. After 0003 nobody without an account can read any table, also tables this product does not know.
+Run in this order, each file in full: `0001_baseline.up.sql` (makes and repairs tables), `0002_accounts_and_columns.up.sql`, `0003_access_and_audit.up.sql`.
+Each one is a single transaction: if it fails, nothing changes. If `0001` stops, it lists the reasons. Solve them and run it again. After 0003 nobody without an account can read any table, also tables this product does not know.
 
 ## 5. First owner, settings and model
 
@@ -78,5 +85,5 @@ Each one is a single transaction: if it fails, nothing changes. After 0003 nobod
 ## 8. Going back
 
 - **Website or API broken, data fine:** redeploy the previous website, but **never** the previous API. Suspend the API instead and fix forward.
-- **Migration problem:** run `0003 ... down.sql`, then `0002 ... down.sql`. New accounts, model versions and forecast history are deleted. Tables stay closed to anonymous users. If in doubt, restore the backup.
+- **Migration problem:** run `0003 ... down.sql`, then `0002 ... down.sql`, then `0001 ... down.sql`. The last one removes only what `0001` added; `guest_feedback` still has the comments from before. New accounts, model versions and forecast history are deleted. Tables stay closed to anonymous users. If in doubt, restore the backup.
 - **Bad forecast:** Settings > Model > Go back to the earlier version. No deploy is needed.

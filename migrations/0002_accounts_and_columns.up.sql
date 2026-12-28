@@ -65,6 +65,16 @@ create table private.old_pricing_approvals as select * from public.pricing_appro
 delete from public.pricing_approvals where id in (select id from private.old_pricing_approvals);
 create unique index if not exists pricing_approvals_date_room on public.pricing_approvals(date,room_type);
 
+-- Now several rows for one day are normal: one is current, the others are the history. An old rule "one row a day" would block that.
+create table private.old_unique_rules (tbl text, name text, how text);
+do $$ declare r record; begin
+  for r in select c.relname t, i.relname n, k.conname, coalesce(pg_get_constraintdef(k.oid),pg_get_indexdef(i.oid)) how
+    from pg_index x join pg_class c on c.oid=x.indrelid join pg_class i on i.oid=x.indexrelid left join pg_constraint k on k.conindid=i.oid and k.contype in ('p','u')
+    where c.relnamespace='public'::regnamespace and c.relname in ('forecast_overrides','staff_overrides') and x.indisunique and x.indpred is null
+      and (select array_agg(a.attname::text) from pg_attribute a where a.attrelid=c.oid and a.attnum=any(x.indkey)) <@ array['date','department'] loop
+    insert into private.old_unique_rules values (r.t, coalesce(r.conname,r.n), r.how);
+    if r.conname is null then execute format('drop index public.%I', r.n); else execute format('alter table public.%I drop constraint %I', r.t, r.conname); end if;
+  end loop; end $$;
 -- The old upsert could store several rows for one day. Keep them all, but only one is current.
 alter table public.forecast_overrides add column is_current boolean not null default true;
 update public.forecast_overrides o set is_current=false where exists (

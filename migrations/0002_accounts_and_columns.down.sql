@@ -14,6 +14,10 @@ alter table public.events drop column created_by; alter table public.feedback dr
 alter table public.daily_occupancy drop column updated_by, drop column updated_at;
 drop index public.staff_overrides_one_current; alter table public.staff_overrides drop column is_current;
 drop index public.forecast_overrides_one_current; alter table public.forecast_overrides drop column is_current;
+do $$ declare r record; begin
+  for r in select * from private.old_unique_rules loop begin
+    execute case when r.how like 'CREATE%' then r.how else format('alter table public.%I add constraint %I %s', r.tbl, r.name, r.how) end;
+  exception when unique_violation then raise notice 'The old rule % on % is not put back: some days now have several rows.', r.name, r.tbl; end; end loop; end $$;
 drop index if exists public.pricing_approvals_date_room;
 insert into public.pricing_approvals select * from private.old_pricing_approvals;
 alter table public.pricing_approvals drop column suggested_price, drop column note, drop column approved_by, drop column updated_at;
