@@ -24,6 +24,8 @@ The table definitions were not in the repositories. A first check of the live da
 |---|---|
 | `events.id` and `events.description` are missing | Adds both. Every old event gets a number |
 | No unique rule on `staffing_rules(department)` and `pricing_rules(room_type)` | Rows that are exactly the same become one, then the rule is added. Different values for one name: it **stops**, you choose |
+| Several rows with different prices for one room type | Stops. Choose one for each with `scripts/choose_prices.sql` first. Prices can be changed later in the app |
+| Columns that must be filled, but the app may leave them empty (`staff.email`, `daily_occupancy.adr` and others) | Lets them be empty. No value changes |
 | No `feedback` table, but a `guest_feedback` | Makes `feedback` and copies every comment. `guest_feedback` stays as it is, as a backup. `0003` closes it for people |
 
 An empty or unknown mood follows the rating (4-5 positive, 3 neutral, 1-2 negative), and an unknown source becomes "admin". `guest_feedback` keeps the original words.

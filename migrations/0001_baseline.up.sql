@@ -1,6 +1,6 @@
 -- 0001 BASELINE: brings the live tables to the shape the next migrations need.
 -- Missing tables are made. Existing tables keep all their rows and get what is missing:
---   events.id and events.description, one row per department (staffing_rules) and per room type (pricing_rules).
+--   events.id and events.description, columns that may be empty, one row per department (staffing_rules) and per room type (pricing_rules).
 -- guest_feedback is copied into the new table "feedback". The old table is not changed.
 -- It is one transaction. If something needs a person to decide, it stops with a list of reasons and changes NOTHING.
 -- Run scripts/check_schema.sql first: it shows the same reasons without starting anything.
@@ -76,14 +76,11 @@ do $$ declare t text; begin
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from public, anon, authenticated', t); end loop; end $$;
 
--- Reasons to stop. All are collected first, so they are seen in one go.
-do $$ declare r record; stop text[] := '{}'; cols text[]; n bigint; begin
-  -- Two different sets of values for one department or room type. Nobody but the owner knows which is right.
-  for r in select 'staffing_rules' t, department k from public.staffing_rules x group by department having count(distinct to_jsonb(x)-'{id,created_at,updated_at}'::text[])>1
-    union all select 'pricing_rules', room_type from public.pricing_rules x group by room_type having count(distinct to_jsonb(x)-'{id,created_at,updated_at}'::text[])>1 loop
-    stop := stop || format('%s has several rows with different values for "%s". Delete the wrong ones.', r.t, r.k); end loop;
-  -- A column that must be filled, but that this app does not know.
-  for r in select c.table_name t, c.column_name k from information_schema.columns c
+-- Columns that must be filled, although the app may leave them empty or does not know them.
+create temp table must_fill on commit drop as
+  select c.table_name::text t, c.column_name::text k, exists (select 1 from pg_index x join pg_attribute a on a.attrelid=x.indrelid and a.attnum=any(x.indkey)
+      where x.indrelid=('public.'||quote_ident(c.table_name))::regclass and x.indisprimary and a.attname=c.column_name) as is_key
+  from information_schema.columns c
     join (values
       ('events','date,event_name'),('daily_occupancy','date'),('staff','name,department,is_active'),
       ('staff_schedule','staff_id,date,shift_start,shift_end,department,created_by'),('staffing_rules','department,guest_ratio,min_staff'),
@@ -93,9 +90,18 @@ do $$ declare r record; stop text[] := '{}'; cols text[]; n bigint; begin
       ('notifications','type,title,message,user_email'),('notification_preferences','notification_type,is_enabled,user_email'),
       ('audit_log','action,details,admin_email'),('resort_settings','setting_key,setting_value'),('chat_history','session_id,role,content'),
       ('feedback','date,rating,comment,sentiment')) w(t,filled) on w.t=c.table_name
-    where c.table_schema='public' and c.is_nullable='NO' and c.column_default is null and c.is_identity='NO' and c.is_generated='NEVER'
-      and c.column_name<>all(string_to_array(w.filled,',')) loop
-    stop := stop || format('%s.%s must always be filled, but the app does not fill it. Give it a default, or run: alter table public.%I alter column %I drop not null;', r.t, r.k, r.t, r.k); end loop;
+    where c.table_schema='public' and c.is_nullable='NO' and c.is_identity='NO' and c.is_generated='NEVER'
+      and (c.table_name||'.'||c.column_name=any(array['daily_occupancy.adr','events.event_type','events.expected_impact','events.description','staff.email','staff.role','staff.hourly_rate','staff.availability','staffing_rules.max_staff','staffing_rules.hourly_rate','staff_overrides.recommended_count','staff_overrides.reason','forecast_overrides.original_prediction','forecast_overrides.reason','promotions.description','feedback.guest_name','feedback.source','notifications.related_url'])
+        or c.column_default is null and c.column_name<>all(string_to_array(w.filled,',')));
+
+-- Reasons to stop. All are collected first, so they are seen in one go.
+do $$ declare r record; stop text[] := '{}'; cols text[]; n bigint; begin
+  -- Two different sets of values for one department or room type. Nobody but the owner knows which is right.
+  for r in select 'staffing_rules' t, department k from public.staffing_rules x group by department having count(distinct to_jsonb(x)-'{id,created_at,updated_at}'::text[])>1
+    union all select 'pricing_rules', room_type from public.pricing_rules x group by room_type having count(distinct to_jsonb(x)-'{id,created_at,updated_at}'::text[])>1 loop
+    stop := stop || format('%s has several rows with different values for "%s". Choose one%s.', r.t, r.k, case when r.t='pricing_rules' then ' with scripts/choose_prices.sql' else ' and delete the others' end); end loop;
+  for r in select * from must_fill where is_key loop
+    stop := stop || format('%s.%s is part of the main key, but the app does not fill it. Give it a default.', r.t, r.k); end loop;
   -- A rule that allows only one event a day, one comment a day, and so on.
   for r in select c.relname t, i.relname k, pg_get_indexdef(i.oid) d from pg_index x join pg_class c on c.oid=x.indrelid join pg_class i on i.oid=x.indexrelid
     where c.relnamespace='public'::regnamespace and x.indisunique and c.relname in ('events','feedback','promotions','notifications','chat_history','audit_log')
@@ -113,6 +119,12 @@ do $$ declare r record; stop text[] := '{}'; cols text[]; n bigint; begin
     end if;
   end if;
   if stop<>'{}' then raise exception E'Nothing was changed. Solve this first:\n- %', array_to_string(stop,E'\n- '); end if; end $$;
+
+-- The app leaves these empty when a value is not known, so they may be empty. No value changes.
+do $$ declare r record; begin
+  for r in select * from must_fill loop
+    execute format('alter table public.%I alter column %I drop not null', r.t, r.k);
+    insert into baseline_undo.added values ('may be empty',r.t,r.k) on conflict do nothing; end loop; end $$;
 
 -- events: every row needs its own number, or the app cannot change or delete it.
 do $$ begin

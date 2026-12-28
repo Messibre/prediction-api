@@ -11,6 +11,10 @@ do $$ declare r record; n bigint; begin
     execute format('alter table public.%I drop column if exists %I', r.tbl, r.name); end loop;
   for r in select tbl, old_row from baseline_undo.removed_rows loop
     execute format('insert into public.%1$I select * from jsonb_populate_record(null::public.%1$I,$1)', r.tbl) using r.old_row; end loop;
+  for r in select * from baseline_undo.added where what='may be empty' loop
+    execute format('select count(*) from public.%I where %I is null', r.tbl, r.name) into n;
+    if n=0 then execute format('alter table public.%I alter column %I set not null', r.tbl, r.name);
+    else raise notice '%.% may stay empty, because % rows are empty now.', r.tbl, r.name, n; end if; end loop;
   -- staff_schedule points to staff, so staff goes last.
   for r in select tbl from baseline_undo.added where what='table' order by tbl='staff' loop
     execute format('select count(*) from public.%I', r.tbl) into n;

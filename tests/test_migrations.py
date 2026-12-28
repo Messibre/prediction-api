@@ -59,15 +59,22 @@ create table guest_feedback(id bigserial primary key, date date, guest_name text
 insert into guest_feedback(date,guest_name,rating,comment,sentiment,source) values
   ('2026-01-01','A',5,'Good','Positive','survey'),('2026-01-02',null,2,'ቀዝቃዛ',null,'Booking site'),('2026-01-02','C',3,null,'mixed',null);
 alter table events drop column id, drop column description;
-insert into events(date,event_name) values ('2026-02-01','Wedding'),('2026-02-01','Wedding'),('2026-02-02','Fair');
+insert into events(date,event_name,event_type,expected_impact,source) values ('2026-02-01','Wedding','wedding','high','manual'),('2026-02-01','Wedding','wedding','high','manual'),('2026-02-02','Fair','fair','low','manual');
 alter table staffing_rules drop constraint staffing_rules_department_key;
 alter table pricing_rules drop constraint pricing_rules_room_type_key;
 insert into staffing_rules(department,guest_ratio,min_staff) values ('Front desk',20,1),('F&B',10,2),('Maintenance',40,1),('Housekeeping',15,3),('Housekeeping',15,3);
 insert into pricing_rules(room_type,base_rate) values ('Standard',3000),('Lake view',4000),('Standard',3000);
-insert into staff(name,department) values ('X','f_b'),('Y','f_b');
+alter table daily_occupancy add column total_rooms int;
+insert into daily_occupancy(date,rooms_sold,adr,total_rooms) values ('2026-02-01',50,3000,120);
+insert into forecast_overrides(date,new_prediction,reason,created_by) values ('2026-02-01',40,'Group','admin');
+alter table daily_occupancy alter adr set not null, alter adr set default 0, alter rooms_sold set not null, alter total_rooms set not null;
+alter table events alter event_type set not null, alter expected_impact set not null, alter source set not null;
+alter table forecast_overrides alter created_by set not null, alter reason set not null;
+alter table staff alter email set not null, alter hourly_rate set not null;
+alter table staff_overrides alter recommended_count set not null;
+insert into staff(name,department,email,hourly_rate) values ('X','f_b','x@example.test',90),('Y','f_b','y@example.test',95);
 insert into staff_schedule(staff_id,date,shift_start,shift_end,department) values (1,'2026-02-01','08:00','16:00','f_b'),(2,'2026-02-01','08:00','16:00','f_b');
 alter table forecast_overrides add constraint one_a_day unique (date);
-insert into forecast_overrides(date,new_prediction) values ('2026-02-01',40);
 """
 UP = ("0001_baseline", "0002_accounts_and_columns", "0003_access_and_audit")
 
@@ -142,6 +149,7 @@ def test_live_shape_is_reported_and_repaired(live_db):
     assert not [k for k in report if k[0] == "1 STOP"], report
     fixed = {k[1] for k in report if k[0] == "2 repaired by 0001"}
     assert fixed >= {"events.id", "events.description", "feedback.id", "feedback.comment", "staffing_rules (department)", "pricing_rules (room_type)"}
+    assert fixed >= {"daily_occupancy.adr", "daily_occupancy.rooms_sold", "daily_occupancy.total_rooms", "events.source", "forecast_overrides.reason", "staff.email", "staff_overrides.recommended_count"}
     assert "sentiment text" in report[("3 info", "guest_feedback columns")] and "Rows: 3" in report[("3 info", "guest_feedback columns")]
     source = rows(db, "select * from guest_feedback order by id")
 
@@ -167,6 +175,9 @@ def test_live_shape_is_reported_and_repaired(live_db):
     db.execute("insert into pricing_rules(room_type,base_rate) values ('Standard',3500) on conflict (room_type) do update set base_rate=excluded.base_rate")
     db.execute("insert into staffing_rules(department,guest_ratio) values ('f_and_b',12) on conflict (department) do update set guest_ratio=excluded.guest_ratio")
     assert db.execute("insert into events(date,event_name,description) values ('2026-03-01','New','x') returning id").fetchone()[0] == 4
+    db.execute("insert into daily_occupancy(date,rooms_sold,adr) values ('2026-02-02',60,null)")
+    db.execute("insert into staff(name,department,email,hourly_rate) values ('Z','front_desk',null,null)")
+    db.execute("insert into staff_overrides(date,department,recommended_count,approved_count) values ('2026-02-01','front_desk',null,3)")
     db.execute("update forecast_overrides set is_current=false")
     db.execute("insert into forecast_overrides(date,new_prediction) values ('2026-02-01',50)")
 
@@ -193,7 +204,7 @@ def test_live_shape_comes_back_after_going_down(live_db):
         ("alter table guest_feedback rename comment to message", "It has: "),
         ("update guest_feedback set date=null where id=1", "1 rows without a date"),
         ("update guest_feedback set rating=9 where id=1", "not from 1 to 5"),
-        ("alter table events add column venue text not null default ''; alter table events alter venue drop default", "events.venue must always be filled"),
+        ("alter table events add column code text; update events set code=ctid::text; alter table events add primary key (code)", "events.code is part of the main key"),
         ("delete from events; alter table events add unique (date)", "too strict"),
     ],
 )
@@ -207,3 +218,26 @@ def test_0001_stops_and_changes_nothing_when_a_person_must_decide(live_db, chang
     assert reason in str(error.value)
     live_db.execute("rollback")
     assert snapshot(live_db) == before
+
+
+PRICES = """truncate pricing_rules;
+insert into pricing_rules(id,room_type,base_rate) values (1,'standard',4000),(2,'deluxe',6000),(3,'suite',10000),(4,'standard',4200),(5,'deluxe',6200),
+  (6,'standard',3800),(7,'deluxe',5800),(8,'suite',9800),(9,'standard',4100),(10,'deluxe',6100);"""
+
+
+def test_choosing_prices(live_db):
+    db, script = live_db, (ROOT / "scripts/choose_prices.sql").read_text()
+    db.execute(PRICES)
+    before = snapshot(db)
+    assert {k[1] for k in check(db) if k[0] == "1 STOP"} == {"pricing_rules: standard", "pricing_rules: deluxe", "pricing_rules: suite"}
+    for wrong in ("1, 2", "1, 4, 2, 3", "99"):
+        with pytest.raises(psycopg.errors.RaiseException, match="exactly one id"):
+            db.execute(script.replace("1, 2, 3 ]", f"{wrong} ]"))
+        db.execute("rollback")
+    assert snapshot(db) == before
+    db.execute(script.replace("1, 2, 3 ]", "9, 5, 8 ]"))
+    assert rows(db, "select id,base_rate from pricing_rules order by id") == [(5, 6200), (8, 9800), (9, 4100)]
+    assert not [k for k in check(db) if k[0] == "1 STOP"]
+    run(db, "migrations/0001_baseline.up")
+    run(db, "migrations/0001_baseline.down")
+    assert snapshot(db) == before
