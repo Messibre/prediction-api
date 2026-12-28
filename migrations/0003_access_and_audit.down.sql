@@ -17,7 +17,8 @@ do $$ declare p record; begin
       ||coalesce(' using ('||p.qual||')','')||coalesce(' with check ('||p.with_check||')',''); end loop; end $$;
 drop table private.policies_before;
 grant update,delete,truncate on public.audit_log to service_role;
-drop function private.audit_summary(text,jsonb), private.keep_one_owner(), private.no_future_rooms(), private.audit_row(), private.stamp_actor(), private.is_owner(), private.is_lead(), private.my_staff_id(), private.app_role(), private.active_uid(), private.actor_email(), private.uid(), private.claims();
+drop table private.quiet;
+drop function private.keep_one_owner(), private.no_future_rooms(), private.audit_row(), private.stamp_actor(), private.is_owner(), private.is_lead(), private.my_staff_id(), private.app_role(), private.active_uid(), private.actor_email(), private.uid(), private.claims();
 revoke all on all tables in schema public from trainer;
 revoke usage on schema public from trainer;
 revoke usage on schema private from trainer;

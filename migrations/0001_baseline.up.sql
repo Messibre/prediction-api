@@ -70,9 +70,11 @@ create table if not exists public.chat_history (
   id bigserial primary key, session_id text not null, role text not null, content text not null,
   created_at timestamptz default now());
 
--- A new table is open to everybody in Supabase until it has rules. Close them now, not only in 0003.
+-- Close every table of this app now, old and new, not only in 0003. Without this, anybody with the public key can read a table
+-- that has no row rules. Only the service key still works. The down step does NOT open them again, on purpose.
 do $$ declare t text; begin
-  for t in select tbl from baseline_undo.added where what='table' loop
+  for t in select c.relname from pg_class c where c.relnamespace='public'::regnamespace and c.relkind in ('r','p') and c.relname in (
+    'daily_occupancy','events','ethiopian_holidays','staff','staff_schedule','staffing_rules','staffing_ratios','staff_overrides','pricing_rules','pricing_approvals','forecast_overrides','actual_vs_predicted','feedback','promotions','notifications','notification_preferences','audit_log','resort_settings','chat_history','guest_feedback') loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from public, anon, authenticated', t); end loop; end $$;
 

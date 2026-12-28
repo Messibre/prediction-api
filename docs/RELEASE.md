@@ -49,7 +49,9 @@ Guesses to check: see `docs/SCHEMA_GUESSES.md`.
 ## 4. Migrations
 
 Run in this order, each file in full: `0001_baseline.up.sql` (makes and repairs tables), `0002_accounts_and_columns.up.sql`, `0003_access_and_audit.up.sql`.
-Each one is a single transaction: if it fails, nothing changes. If `0001` stops, it lists the reasons. Solve them and run it again. After 0003 nobody without an account can read any table, also tables this product does not know.
+Each one is a single transaction: if it fails, nothing changes. If `0001` stops, it lists the reasons. Solve them and run it again. From `0001` on, the tables of this product are closed to everybody except the service key, so the old website and API may stop working then.
+After 0003 nobody without an account can read any table, also tables this product does not know.
+Run 0002 and 0003 directly after each other: until 0003 is done, nobody can use the new app.
 
 ## 5. First owner, settings and model
 

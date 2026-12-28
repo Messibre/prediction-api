@@ -128,4 +128,10 @@ alter table public.promotions add constraint promo_dates check (end_date>=start_
 alter table public.promotions add constraint promo_discount check (discount_percent>0 and discount_percent<=100) not valid;
 alter table public.feedback add constraint feedback_rating check (rating between 1 and 5) not valid;
 alter table public.forecast_overrides add constraint override_range check (new_prediction between 0 and 5000) not valid;
+
+-- New tables are open to the public key in Supabase. Close them in this same transaction. 0003 then opens what each role needs.
+do $$ declare t text; begin
+  foreach t in array array['app_users','chat_tickets','chat_usage','forecast_history','model_versions'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from public, anon, authenticated', t); end loop; end $$;
 commit;

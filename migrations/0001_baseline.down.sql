@@ -1,4 +1,4 @@
--- Takes back what 0001 added. Tables that hold rows written later are kept, and a message says so.
+-- Takes back what 0001 added. The tables stay closed to the public key, on purpose. Tables that hold rows written later are kept, and a message says so.
 begin;
 do $$ declare r record; n bigint; begin
   if to_regclass('baseline_undo.added') is null then raise notice 'Nothing to take back.'; return; end if;

@@ -92,6 +92,13 @@ def check(db):
     return {(r[0], r[1]): r[2] for r in rows(db, (ROOT / "scripts/check_schema.sql").read_text().strip().split(";")[0])}
 
 
+def open_tables(db):
+    """Tables and columns that the public key or a logged-in person could reach, and tables without row rules."""
+    return rows(db, """select r, c.relname from pg_class c, unnest(array['anon','authenticated']) r where c.relnamespace='public'::regnamespace and c.relkind in ('r','p','v')
+      and (has_table_privilege(r,c.oid,'select,insert,update,delete,truncate') or has_any_column_privilege(r,c.oid,'select,insert,update'))
+      union all select 'no row rules', relname from pg_class where relnamespace='public'::regnamespace and relkind in ('r','p') and not relrowsecurity""")
+
+
 def snapshot(db):
     """Every table with its columns, rules and rows."""
     out = {}
@@ -241,3 +248,93 @@ def test_choosing_prices(live_db):
     run(db, "migrations/0001_baseline.up")
     run(db, "migrations/0001_baseline.down")
     assert snapshot(db) == before
+
+
+def test_no_table_is_open_between_two_migrations(live_db):
+    live_db.execute("grant all on all tables in schema public to anon, authenticated")
+    assert open_tables(live_db)
+    for name in UP[:2]:
+        run(live_db, f"migrations/{name}.up")
+        assert open_tables(live_db) == [], name
+    run(live_db, f"migrations/{UP[2]}.up")
+    assert [t for t in open_tables(live_db) if t[0] != "authenticated"] == []
+
+
+@pytest.fixture
+def people(live_db):
+    db = live_db
+    for name in UP:
+        run(db, f"migrations/{name}.up")
+    ids = {}
+    for role in ("owner", "manager", "staff"):
+        ids[role] = rows(db, f"insert into app_users(user_id,email,role) values (gen_random_uuid(),'{role}@example.test','{role}') returning user_id::text")[0][0]
+
+    @contextmanager
+    def act(role):
+        db.execute("select set_config('request.jwt.claims', json_build_object('sub',%s::text,'email',%s::text)::text, false)", (ids[role], f"{role}@example.test"))
+        db.execute("set role authenticated")
+        try:
+            yield db
+        finally:
+            db.execute("reset role")
+            db.execute("select set_config('request.jwt.claims','',false)")
+
+    return db, act
+
+
+def test_nobody_can_write_or_switch_off_the_audit_log(people):
+    db, act = people
+    denied = (psycopg.errors.InsufficientPrivilege, psycopg.errors.UndefinedFunction)
+    before = rows(db, "select count(*) from audit_log")
+    for role in ("owner", "manager", "staff"):
+        with act(role):
+            for attempt in (
+                "select private.audit_summary('schedule.published','{}')",
+                "insert into audit_log(action) values ('schedule.published')",
+                "update audit_log set action='x'",
+                "delete from audit_log",
+                "insert into private.quiet values (pg_current_xact_id())",
+                "select * from private.quiet",
+                "select activate_model('x','x')",
+            ):
+                with pytest.raises(denied):
+                    db.execute(attempt)
+    assert rows(db, "select count(*) from audit_log") == before
+    # Every function a logged-in person may run that has the rights of the owner. A new one must be looked at first.
+    powerful = rows(db, """select p.proname from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('public','private') and p.prosecdef
+      and has_function_privilege('authenticated',p.oid,'execute') order by 1""")
+    assert [r[0] for r in powerful] == ["active_uid", "actor_email", "app_role", "my_staff_id", "publish_schedule", "replace_draft_schedule", "set_forecast_override", "set_staff_override"]
+    # The old switch does nothing any more.
+    with act("manager"):
+        db.execute("select set_config('app.audit_summary','on',false)")
+        db.execute("update pricing_rules set base_rate=3100 where room_type='Standard'")
+    assert rows(db, "select admin_email,action from audit_log order by id desc limit 1") == [("manager@example.test", "pricing_rules.update")]
+
+
+def test_schedule_steps_write_one_true_audit_row(people):
+    db, act = people
+    shift = '[{"staff_id":1,"date":"2026-05-01","shift_start":"08:00","shift_end":"16:00","department":"front_desk"}]'
+    calls = (
+        f"select replace_draft_schedule('2026-05-01','2026-05-07','{shift}',2)",
+        "select publish_schedule('2026-05-01','2026-05-07')",
+        "select set_forecast_override('2026-05-01',10,20,'x')",
+        "select set_staff_override('2026-05-01','front_desk',2,3,'x')",
+    )
+    last = "select admin_email,actor_role,action,(details->>'shifts')::int from audit_log where id>%s order by id"
+    with act("staff"):
+        for call in calls:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="not allowed"):
+                db.execute(call)
+    for call, expected in zip(calls, (("schedule.generated", 1), ("schedule.published", 1), ("forecast_overrides.insert", None), ("staff_overrides.insert", None)), strict=True):
+        start = rows(db, "select coalesce(max(id),0) from audit_log")[0]
+        with act("manager"):
+            db.execute(call)
+        assert db.execute(last, start).fetchall() == [("manager@example.test", "manager", *expected)]
+    assert rows(db, "select * from private.quiet") == []
+    assert rows(db, "select status,created_by from staff_schedule where date='2026-05-01'") == [("published", "manager@example.test")]
+    # After a summary, a normal change in the same transaction is logged again.
+    start = rows(db, "select max(id) from audit_log")[0]
+    with act("manager"), db.transaction():
+        db.execute(calls[0].replace('"staff_id":1', '"staff_id":2'))
+        db.execute("update pricing_rules set base_rate=3200 where room_type='Standard'")
+    assert [r[2] for r in db.execute(last, start).fetchall()] == ["schedule.generated", "pricing_rules.update"]

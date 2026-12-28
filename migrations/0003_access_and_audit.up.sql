@@ -108,10 +108,13 @@ declare who text := private.actor_email(); j jsonb := '{}'; begin
   return jsonb_populate_record(new,j); end $$;
 
 -- Each change writes its audit row in the same transaction. If the audit row fails, the change fails too.
+-- Transactions in which one summary row replaces the many small ones. Only the functions below can write here. A person cannot,
+-- so nobody can switch the audit log off for a change. Rows are removed again in the same transaction.
+create table private.quiet (tx xid8 primary key);
 create or replace function private.audit_row() returns trigger language plpgsql security definer set search_path='' as $$
 declare o jsonb := case when tg_op<>'INSERT' then to_jsonb(old) end; n jsonb := case when tg_op<>'DELETE' then to_jsonb(new) end;
   hide text[] := array['guest_name','comment','created_at','updated_at','updated_by','department_before','values_before']; d jsonb; begin
-  if coalesce(current_setting('app.audit_summary',true),'')='on' then return null; end if;
+  if exists (select 1 from private.quiet where tx=pg_current_xact_id()) then return null; end if;
   if tg_op='UPDATE' then
     select coalesce(jsonb_object_agg(k,jsonb_build_object('from',o->k,'to',n->k)),'{}') into d
       from jsonb_object_keys(n) k where o->k is distinct from n->k and k<>all(hide);
@@ -148,42 +151,44 @@ create or replace function private.no_future_rooms() returns trigger language pl
 create trigger b_no_future before insert or update on public.daily_occupancy for each row execute function private.no_future_rooms();
 
 -- Several-step changes, each done in one transaction with one clear audit row.
-create or replace function private.audit_summary(p_action text,p_details jsonb) returns void language plpgsql security definer set search_path='' as $$ begin
-  insert into public.audit_log(admin_email,actor_id,actor_role,action,details)
-  values (private.actor_email(),private.uid(),coalesce(private.app_role(),'system'),p_action,p_details); end $$;
-
-create or replace function public.set_forecast_override(p_date date,p_rooms numeric,p_original numeric,p_reason text) returns void language plpgsql as $$ begin
-  perform set_config('app.audit_summary','on',true);
+-- They run with the rights of the database owner, so each one checks the role itself, first. They write their own audit row:
+-- there is no function a person could call to write a free text into the audit log.
+create or replace function public.set_forecast_override(p_date date,p_rooms numeric,p_original numeric,p_reason text) returns void language plpgsql security definer set search_path='' as $$ begin
+  if not private.is_lead() then raise exception 'not allowed' using errcode='42501'; end if;
+  insert into private.quiet values (pg_current_xact_id()) on conflict do nothing;
   update public.forecast_overrides set is_current=false where date=p_date and is_current;
-  perform set_config('app.audit_summary','',true);
+  delete from private.quiet where tx=pg_current_xact_id();
   insert into public.forecast_overrides(date,original_prediction,new_prediction,reason) values (p_date,p_original,p_rooms,p_reason); end $$;
-create or replace function public.set_staff_override(p_date date,p_department text,p_recommended int,p_approved int,p_reason text) returns void language plpgsql as $$ begin
-  perform set_config('app.audit_summary','on',true);
+create or replace function public.set_staff_override(p_date date,p_department text,p_recommended int,p_approved int,p_reason text) returns void language plpgsql security definer set search_path='' as $$ begin
+  if not private.is_lead() then raise exception 'not allowed' using errcode='42501'; end if;
+  insert into private.quiet values (pg_current_xact_id()) on conflict do nothing;
   update public.staff_overrides set is_current=false where date=p_date and department=p_department and is_current;
-  perform set_config('app.audit_summary','',true);
+  delete from private.quiet where tx=pg_current_xact_id();
   insert into public.staff_overrides(date,department,recommended_count,approved_count,reason) values (p_date,p_department,p_recommended,p_approved,p_reason); end $$;
 create or replace function public.clear_staff_override(p_date date,p_department text) returns boolean language plpgsql as $$ begin
   update public.staff_overrides set is_current=false where date=p_date and department=p_department and is_current;
   return found; end $$;
-create or replace function public.replace_draft_schedule(p_start date,p_end date,p_shifts jsonb,p_unfilled int) returns int language plpgsql as $$ declare c int; old jsonb; begin
+create or replace function public.replace_draft_schedule(p_start date,p_end date,p_shifts jsonb,p_unfilled int) returns int language plpgsql security definer set search_path='' as $$ declare c int; old jsonb; begin
   if not private.is_lead() then raise exception 'not allowed' using errcode='42501'; end if;
-  perform set_config('app.audit_summary','on',true);
+  insert into private.quiet values (pg_current_xact_id()) on conflict do nothing;
   select jsonb_agg(jsonb_build_object('staff_id',staff_id,'date',date,'shift_start',shift_start,'shift_end',shift_end,'department',department)) into old
     from public.staff_schedule where date between p_start and p_end and status='draft' and source='legacy';
   delete from public.staff_schedule where date between p_start and p_end and status='draft' and source in ('generated','legacy');
   insert into public.staff_schedule(staff_id,date,shift_start,shift_end,department,status,source)
     select (s->>'staff_id')::bigint,(s->>'date')::date,(s->>'shift_start')::time,(s->>'shift_end')::time,s->>'department','draft','generated' from jsonb_array_elements(p_shifts) s;
   get diagnostics c = row_count;
-  perform private.audit_summary('schedule.generated',jsonb_build_object('start_date',p_start,'end_date',p_end,'shifts',c,'unfilled',p_unfilled,'old_shifts_replaced',coalesce(old,'[]')));
-  perform set_config('app.audit_summary','',true);
+  insert into public.audit_log(admin_email,actor_id,actor_role,action,details)
+      values (private.actor_email(),private.uid(),private.app_role(),'schedule.generated',jsonb_build_object('start_date',p_start,'end_date',p_end,'shifts',c,'unfilled',p_unfilled,'old_shifts_replaced',coalesce(old,'[]')));
+  delete from private.quiet where tx=pg_current_xact_id();
   return c; end $$;
-create or replace function public.publish_schedule(p_start date,p_end date) returns setof bigint language plpgsql as $$ declare ids bigint[]; begin
+create or replace function public.publish_schedule(p_start date,p_end date) returns setof bigint language plpgsql security definer set search_path='' as $$ declare ids bigint[]; begin
   if not private.is_lead() then raise exception 'not allowed' using errcode='42501'; end if;
-  perform set_config('app.audit_summary','on',true);
+  insert into private.quiet values (pg_current_xact_id()) on conflict do nothing;
   with u as (update public.staff_schedule set status='published',published_at=now() where date between p_start and p_end and status='draft' returning staff_id)
     select array_agg(staff_id) into ids from u;
-  if ids is not null then perform private.audit_summary('schedule.published',jsonb_build_object('start_date',p_start,'end_date',p_end,'shifts',cardinality(ids))); end if;
-  perform set_config('app.audit_summary','',true);
+  if ids is not null then insert into public.audit_log(admin_email,actor_id,actor_role,action,details)
+      values (private.actor_email(),private.uid(),private.app_role(),'schedule.published',jsonb_build_object('start_date',p_start,'end_date',p_end,'shifts',cardinality(ids))); end if;
+  delete from private.quiet where tx=pg_current_xact_id();
   return query select unnest(coalesce(ids,'{}')); end $$;
 
 -- Server-only helpers.
@@ -196,13 +201,13 @@ create or replace function public.count_chat_question(p_user uuid,p_day date,p_u
   if t>=p_total_limit then return 'total_limit'; end if;
   insert into public.chat_usage values (p_user,p_day,1) on conflict (user_id,day) do update set questions=public.chat_usage.questions+1;
   return 'ok'; end $$;
-create or replace function public.activate_model(p_version text,p_actor text) returns void language plpgsql as $$ begin
-  perform set_config('app.audit_summary','on',true);
+create or replace function public.activate_model(p_version text,p_actor text) returns void language plpgsql security definer set search_path='' as $$ begin
+  insert into private.quiet values (pg_current_xact_id()) on conflict do nothing;
   update public.model_versions set status='previous' where status='current' and version<>p_version;
   update public.model_versions set status='current',activated_at=now(),activated_by=p_actor where version=p_version;
   if not found then raise exception 'unknown model version'; end if;
   insert into public.audit_log(admin_email,actor_role,action,details) values (p_actor,'system','model.activated',jsonb_build_object('version',p_version));
-  perform set_config('app.audit_summary','',true); end $$;
+  delete from private.quiet where tx=pg_current_xact_id(); end $$;
 do $$ declare f text; begin
   foreach f in array array['set_forecast_override(date,numeric,numeric,text)','set_staff_override(date,text,int,int,text)','clear_staff_override(date,text)','replace_draft_schedule(date,date,jsonb,int)','publish_schedule(date,date)','use_chat_ticket(text)','count_chat_question(uuid,date,int,int)','activate_model(text,text)'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated', f);
@@ -210,7 +215,7 @@ do $$ declare f text; begin
   end loop;
   foreach f in array array['set_forecast_override(date,numeric,numeric,text)','set_staff_override(date,text,int,int,text)','clear_staff_override(date,text)','replace_draft_schedule(date,date,jsonb,int)','publish_schedule(date,date)'] loop
     execute format('grant execute on function public.%s to authenticated', f); end loop; end $$;
-revoke all on function private.audit_summary(text,jsonb) from public;
-grant execute on function private.audit_summary(text,jsonb) to authenticated;
+-- Postgres lets everybody run a new function. Take that back for all helpers; what a role needs was given by name above.
+revoke all on all functions in schema private from public;
 commit;
 notify pgrst, 'reload schema';
