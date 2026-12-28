@@ -338,3 +338,29 @@ def test_schedule_steps_write_one_true_audit_row(people):
         db.execute(calls[0].replace('"staff_id":1', '"staff_id":2'))
         db.execute("update pricing_rules set base_rate=3200 where room_type='Standard'")
     assert [r[2] for r in db.execute(last, start).fetchall()] == ["schedule.generated", "pricing_rules.update"]
+
+
+def test_staff_id_has_one_type_everywhere(people):
+    db, _ = people
+    assert set(rows(db, "select data_type from information_schema.columns where table_schema='public' and column_name='staff_id'")) == {("integer",)}
+    assert set(rows(db, "select prorettype::regtype::text from pg_proc where proname in ('my_staff_id','publish_schedule')")) == {("integer",)}
+
+
+def test_staff_see_only_their_own_row_and_published_shifts(people):
+    db, act = people
+    db.execute("update app_users set staff_id=1 where role='staff'")
+    db.execute("update staff_schedule set status='published'")
+    with act("staff"):
+        assert rows(db, "select staff_id from staff") == [(1,)]
+        assert rows(db, "select staff_id from staff_schedule") == [(1,)]
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        db.execute("update app_users set staff_id=999 where role='staff'")
+
+
+def test_the_old_open_audit_function_is_gone(people):
+    db, _ = people
+    assert rows(db, "select 1 from pg_proc where proname='audit_summary'") == []
+    # Of all functions that write to the audit log, a logged-in person may run only the two that check the role first.
+    writers = rows(db, """select p.proname from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('public','private')
+      and p.prosrc like '%insert into public.audit_log%' and has_function_privilege('authenticated',p.oid,'execute') order by 1""")
+    assert writers == [("publish_schedule",), ("replace_draft_schedule",)]

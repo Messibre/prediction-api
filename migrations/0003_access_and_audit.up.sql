@@ -5,7 +5,7 @@ create or replace function private.claims() returns jsonb language sql stable as
 create or replace function private.uid() returns uuid language sql stable as $$ select nullif(private.claims()->>'sub','')::uuid $$;
 create or replace function private.app_role() returns text language sql stable security definer set search_path='' as $$
   select role from public.app_users where user_id=private.uid() and is_active $$;
-create or replace function private.my_staff_id() returns bigint language sql stable security definer set search_path='' as $$
+create or replace function private.my_staff_id() returns integer language sql stable security definer set search_path='' as $$
   select staff_id from public.app_users where user_id=private.uid() and is_active $$;
 -- Empty for an account that was switched off, even while its login still works.
 create or replace function private.active_uid() returns uuid language sql stable security definer set search_path='' as $$
@@ -175,13 +175,13 @@ create or replace function public.replace_draft_schedule(p_start date,p_end date
     from public.staff_schedule where date between p_start and p_end and status='draft' and source='legacy';
   delete from public.staff_schedule where date between p_start and p_end and status='draft' and source in ('generated','legacy');
   insert into public.staff_schedule(staff_id,date,shift_start,shift_end,department,status,source)
-    select (s->>'staff_id')::bigint,(s->>'date')::date,(s->>'shift_start')::time,(s->>'shift_end')::time,s->>'department','draft','generated' from jsonb_array_elements(p_shifts) s;
+    select (s->>'staff_id')::integer,(s->>'date')::date,(s->>'shift_start')::time,(s->>'shift_end')::time,s->>'department','draft','generated' from jsonb_array_elements(p_shifts) s;
   get diagnostics c = row_count;
   insert into public.audit_log(admin_email,actor_id,actor_role,action,details)
       values (private.actor_email(),private.uid(),private.app_role(),'schedule.generated',jsonb_build_object('start_date',p_start,'end_date',p_end,'shifts',c,'unfilled',p_unfilled,'old_shifts_replaced',coalesce(old,'[]')));
   delete from private.quiet where tx=pg_current_xact_id();
   return c; end $$;
-create or replace function public.publish_schedule(p_start date,p_end date) returns setof bigint language plpgsql security definer set search_path='' as $$ declare ids bigint[]; begin
+create or replace function public.publish_schedule(p_start date,p_end date) returns setof integer language plpgsql security definer set search_path='' as $$ declare ids integer[]; begin
   if not private.is_lead() then raise exception 'not allowed' using errcode='42501'; end if;
   insert into private.quiet values (pg_current_xact_id()) on conflict do nothing;
   with u as (update public.staff_schedule set status='published',published_at=now() where date between p_start and p_end and status='draft' returning staff_id)

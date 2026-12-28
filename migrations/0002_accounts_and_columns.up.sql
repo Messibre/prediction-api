@@ -7,7 +7,7 @@ create table public.app_users (
   email text not null unique,
   full_name text not null default '',
   role text not null check (role in ('owner','manager','staff')),
-  staff_id bigint references public.staff(staff_id),
+  staff_id integer references public.staff(staff_id), -- the same type as staff.staff_id in the live database
   is_active boolean not null default true,
   created_at timestamptz not null default now());
 

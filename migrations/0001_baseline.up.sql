@@ -21,10 +21,10 @@ create table if not exists public.events (
 create table if not exists public.ethiopian_holidays (
   id bigserial primary key, date date not null, holiday_name text not null, description text);
 create table if not exists public.staff (
-  staff_id bigserial primary key, name text not null, email text, department text not null, role text,
+  staff_id serial primary key, name text not null, email text, department text not null, role text,
   hourly_rate numeric, availability jsonb, is_active boolean not null default true, created_at timestamptz default now());
 create table if not exists public.staff_schedule (
-  id bigserial primary key, staff_id bigint references public.staff(staff_id), date date not null,
+  id bigserial primary key, staff_id integer references public.staff(staff_id), date date not null,
   shift_start time not null, shift_end time not null, department text, created_by text, created_at timestamptz default now());
 create table if not exists public.staffing_rules (
   id bigserial primary key, department text not null unique, guest_ratio numeric not null, min_staff int not null default 0,
